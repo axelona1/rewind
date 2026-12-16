@@ -13,6 +13,16 @@ import { STAGE_HEIGHT, STAGE_WIDTH } from './stage';
 const FONT_UI = '"Segoe UI", system-ui, sans-serif';
 const FONT_MONO = 'Consolas, "Cascadia Mono", "Courier New", monospace';
 
+export interface ReplayInfo {
+  frame: number;
+  totalFrames: number;
+}
+
+export interface RenderOptions {
+  /** Present while the stage is showing a recorded Run replay. */
+  replay?: ReplayInfo;
+}
+
 /**
  * Sizes the stage canvas to 960x540 and returns its 2D context.
  * The renderer is stateless: every frame is drawn from the SimState alone.
@@ -29,7 +39,12 @@ export function setupStageCanvas(canvas: HTMLCanvasElement): CanvasRenderingCont
   return ctx;
 }
 
-export function renderGame(ctx: CanvasRenderingContext2D, state: SimState, level: Level): void {
+export function renderGame(
+  ctx: CanvasRenderingContext2D,
+  state: SimState,
+  level: Level,
+  options: RenderOptions = {},
+): void {
   const activeSpot = getSpotForRect(level, {
     x: state.x,
     y: state.y,
@@ -45,7 +60,10 @@ export function renderGame(ctx: CanvasRenderingContext2D, state: SimState, level
     drawPlayer(ctx, state);
   }
   drawDebugOverlay(ctx, state);
-  drawControlsHint(ctx);
+  drawControlsHint(ctx, Boolean(options.replay));
+  if (options.replay) {
+    drawReplayBadge(ctx, options.replay);
+  }
 
   if (state.status !== 'running') {
     drawBanner(ctx, state.status);
@@ -308,13 +326,60 @@ function drawDebugOverlay(ctx: CanvasRenderingContext2D, state: SimState): void 
   ctx.restore();
 }
 
-function drawControlsHint(ctx: CanvasRenderingContext2D): void {
+function drawControlsHint(ctx: CanvasRenderingContext2D, replaying: boolean): void {
   ctx.save();
   ctx.font = `600 11px ${FONT_UI}`;
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = 'rgba(214, 232, 240, 0.58)';
-  ctx.fillText('← → move   ·   Z jump   ·   X dash   ·   R restart', STAGE_WIDTH - 14, 24);
+  ctx.fillText(
+    replaying
+      ? 'P replay again   ·   R exit replay'
+      : '← → move   ·   Z jump   ·   X dash   ·   R restart   ·   P replay',
+    STAGE_WIDTH - 14,
+    24,
+  );
+  ctx.restore();
+}
+
+function drawReplayBadge(ctx: CanvasRenderingContext2D, replay: ReplayInfo): void {
+  const label = 'REPLAY';
+  const frameText = `FRAME ${replay.frame} / ${replay.totalFrames}`;
+  const accent = '#ff7a6b';
+
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+
+  ctx.font = `800 12px ${FONT_UI}`;
+  const labelWidth = ctx.measureText(label).width;
+  ctx.font = `600 12px ${FONT_MONO}`;
+  const frameWidth = ctx.measureText(frameText).width;
+
+  const gap = 12;
+  const paddingX = 14;
+  const height = 28;
+  const width = paddingX * 2 + labelWidth + gap + frameWidth;
+  const x = (STAGE_WIDTH - width) / 2;
+  const y = 12;
+
+  ctx.fillStyle = 'rgba(20, 8, 8, 0.84)';
+  ctx.strokeStyle = 'rgba(255, 122, 107, 0.75)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, height, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  const textY = y + height / 2 + 0.5;
+  ctx.font = `800 12px ${FONT_UI}`;
+  ctx.fillStyle = accent;
+  ctx.fillText(label, x + paddingX, textY);
+
+  ctx.font = `600 12px ${FONT_MONO}`;
+  ctx.fillStyle = '#ffe9e5';
+  ctx.fillText(frameText, x + paddingX + labelWidth + gap, textY);
+
   ctx.restore();
 }
 

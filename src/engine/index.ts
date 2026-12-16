@@ -27,5 +27,17 @@ export {
   type Rect,
   type SpotId,
 } from './level';
+export type { DeathCause, SimEvent } from './events';
 export { createInitialState, type GameStatus, type SimState } from './state';
-export { step } from './step';
+export { step, stepWithEvents, type StepResult } from './step';
+export {
+  createRunRecorder,
+  hashState,
+  simulateRun,
+  stateAtFrame,
+  type Run,
+  type RunRecorder,
+  type RunResult,
+  type SimOutcome,
+  type SimulateRunResult,
+} from './run';

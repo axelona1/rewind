@@ -1,8 +1,16 @@
-import type { Level } from '../engine';
+import type { Level, Run } from '../engine';
 import { createButton } from './buttons';
+import { MAX_SAVED_RUNS } from './runStore';
 
 export interface SidePanelOptions {
   onRestart: () => void;
+  onReplay: () => void;
+  runs?: readonly Run[];
+}
+
+export interface SidePanelHandle {
+  element: HTMLElement;
+  setRuns(runs: readonly Run[]): void;
 }
 
 const CONTROLS: ReadonlyArray<{ keys: string; action: string; hint?: string }> = [
@@ -10,9 +18,18 @@ const CONTROLS: ReadonlyArray<{ keys: string; action: string; hint?: string }> =
   { keys: 'Z', action: 'Jump', hint: 'hold for full height' },
   { keys: 'X', action: 'Dash', hint: 'once per airtime' },
   { keys: 'R', action: 'Restart' },
+  { keys: 'P', action: 'Replay', hint: 'last saved run' },
 ];
 
-export function createSidePanel(level: Level, options: SidePanelOptions): HTMLElement {
+function describeRun(run: Run): string {
+  const frames = `${run.inputs.length} frames`;
+  if (run.result === 'died') {
+    return `Latest: died at ${run.deathSpotId ?? 'unknown spot'} · ${frames}`;
+  }
+  return `Latest: goal reached · ${frames}`;
+}
+
+export function createSidePanel(level: Level, options: SidePanelOptions): SidePanelHandle {
   const panel = document.createElement('aside');
   panel.className = 'panel';
   panel.setAttribute('aria-label', 'Playtest');
@@ -83,7 +100,21 @@ export function createSidePanel(level: Level, options: SidePanelOptions): HTMLEl
   });
 
   routeSection.append(routeTitle, routeList);
-  body.append(controlsSection, routeSection);
+
+  const savedSection = document.createElement('section');
+  savedSection.className = 'panel__section';
+
+  const savedTitle = document.createElement('h2');
+  savedTitle.textContent = 'Saved runs';
+
+  const savedSummary = document.createElement('p');
+  savedSummary.className = 'panel__note';
+
+  const savedLatest = document.createElement('p');
+  savedLatest.className = 'panel__latest';
+
+  savedSection.append(savedTitle, savedSummary, savedLatest);
+  body.append(controlsSection, routeSection, savedSection);
 
   const actions = document.createElement('div');
   actions.className = 'panel__actions';
@@ -91,13 +122,29 @@ export function createSidePanel(level: Level, options: SidePanelOptions): HTMLEl
   const restartButton = createButton('Restart run', { variant: 'primary' });
   restartButton.addEventListener('click', options.onRestart);
 
-  const exportButton = createButton('Export JSON', {
-    disabled: true,
-    title: 'Coming with patch notes (P7)',
+  const replayButton = createButton('Replay last', {
+    title: 'Replay the latest saved Run (P)',
   });
+  replayButton.addEventListener('click', options.onReplay);
 
-  actions.append(restartButton, exportButton);
+  actions.append(restartButton, replayButton);
 
   panel.append(header, body, actions);
-  return panel;
+
+  function setRuns(runs: readonly Run[]): void {
+    if (runs.length === 0) {
+      savedSummary.textContent = 'No completed runs yet.';
+      savedLatest.textContent = 'Finish a run to save it here.';
+      replayButton.disabled = true;
+      return;
+    }
+
+    savedSummary.textContent = `${runs.length} of ${MAX_SAVED_RUNS} kept · P replays the latest`;
+    savedLatest.textContent = describeRun(runs[0]);
+    replayButton.disabled = false;
+  }
+
+  setRuns(options.runs ?? []);
+
+  return { element: panel, setRuns };
 }

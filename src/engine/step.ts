@@ -7,7 +7,16 @@ import {
 } from './constants';
 import { INPUT } from './input';
 import { DEFAULT_MECHANICS_PARAMS, type MechanicsParams } from './mechanics';
-import { LEVEL, rectsOverlap, tileAt, type Level, type Rect } from './level';
+import type { SimEvent } from './events';
+import {
+  LEVEL,
+  getSpotForRect,
+  rectsOverlap,
+  tileAt,
+  type Level,
+  type Rect,
+  type SpotId,
+} from './level';
 import type { SimState } from './state';
 
 const EPSILON = 1e-6;
@@ -128,19 +137,27 @@ function isSupported(level: Level, x: number, y: number): boolean {
   return false;
 }
 
+export interface StepResult {
+  state: SimState;
+  events: SimEvent[];
+  /** Last problem spot the player was inside or crossed. */
+  lastSpotId: SpotId | null;
+}
+
 /**
- * Advance the simulation by exactly one 60 Hz frame.
- * Pure and deterministic: the same (state, input, params) always returns the
- * same next state, and `state` is never mutated.
+ * Advance the simulation by exactly one 60 Hz frame and emit its events.
+ * Pure and deterministic: the same (state, input, params, level, lastSpotId)
+ * always returns the same result, and `state` is never mutated.
  */
-export function step(
+export function stepWithEvents(
   state: SimState,
   input: number,
   params: MechanicsParams = DEFAULT_MECHANICS_PARAMS,
   level: Level = LEVEL,
-): SimState {
+  lastSpotId: SpotId | null = null,
+): StepResult {
   if (state.status !== 'running') {
-    return state;
+    return { state, events: [], lastSpotId };
   }
 
   const jumpHeld = (input & INPUT.JUMP) !== 0;
@@ -155,6 +172,12 @@ export function step(
     frame: state.frame + 1,
     prevInput: input,
   };
+  const frame = next.frame;
+  const events: SimEvent[] = [];
+
+  if (jumpPressed) {
+    events.push({ type: 'jump_pressed', frame });
+  }
 
   // Facing follows held direction unless a dash is locking movement.
   if (axis !== 0 && state.dashFramesRemaining === 0) {
@@ -170,6 +193,7 @@ export function step(
     next.vy = 0;
     next.apexFramesUsed = 0;
     next.jumpCutApplied = true;
+    events.push({ type: 'dash_started', frame });
   }
 
   const dashing = next.dashFramesRemaining > 0;
@@ -185,6 +209,7 @@ export function step(
     next.apexFramesUsed = 0;
     next.jumpCutApplied = false;
     jumpedThisFrame = true;
+    events.push({ type: 'jump_started', frame });
   } else if (jumpPressed) {
     next.jumpBufferTimer = params.jumpBufferFrames;
   } else if (state.jumpBufferTimer > 0) {
@@ -274,14 +299,40 @@ export function step(
     next.coyoteTimer = Math.max(0, state.coyoteTimer - 1);
   }
 
+  if (state.grounded && !next.grounded) {
+    events.push({ type: 'left_ground', frame, x: next.x });
+  }
+  if (!state.grounded && next.grounded) {
+    events.push({ type: 'landed', frame });
+  }
+
+  const currentSpot = getSpotForRect(level, playerRect(next.x, next.y));
+  const nextLastSpotId = currentSpot ? currentSpot.id : lastSpotId;
+
   if (next.y > level.pixelHeight) {
     next.status = 'dead';
-    return next;
+    events.push({ type: 'died', frame, cause: 'fall', spotId: nextLastSpotId });
+    return { state: next, events, lastSpotId: nextLastSpotId };
   }
 
   if (rectsOverlap(playerRect(next.x, next.y), level.goal)) {
     next.status = 'won';
+    events.push({ type: 'reached_goal', frame });
   }
 
-  return next;
+  return { state: next, events, lastSpotId: nextLastSpotId };
+}
+
+/**
+ * Advance the simulation by exactly one 60 Hz frame.
+ * Pure and deterministic: the same (state, input, params) always returns the
+ * same next state, and `state` is never mutated.
+ */
+export function step(
+  state: SimState,
+  input: number,
+  params: MechanicsParams = DEFAULT_MECHANICS_PARAMS,
+  level: Level = LEVEL,
+): SimState {
+  return stepWithEvents(state, input, params, level).state;
 }

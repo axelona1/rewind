@@ -2,6 +2,7 @@ import { LEVEL } from '../engine';
 import { STAGE_HEIGHT, STAGE_WIDTH } from '../render/stage';
 import { startGame, type GameHandle } from './game';
 import { createSidePanel } from './panels';
+import { RunStore } from './runStore';
 import { createTimeline } from './timeline';
 
 let activeGame: GameHandle | null = null;
@@ -10,6 +11,8 @@ export function mountApp(root: HTMLElement): void {
   activeGame?.destroy();
   activeGame = null;
   root.replaceChildren();
+
+  const runStore = new RunStore();
 
   const shell = document.createElement('div');
   shell.className = 'app-shell';
@@ -32,7 +35,7 @@ export function mountApp(root: HTMLElement): void {
 
   const status = document.createElement('span');
   status.className = 'pill';
-  status.textContent = 'P1 · Playable';
+  status.textContent = 'P2 · Record & replay';
 
   topbar.append(brand, status);
 
@@ -58,14 +61,19 @@ export function mountApp(root: HTMLElement): void {
 
   const sidePanel = createSidePanel(LEVEL, {
     onRestart: () => activeGame?.restart(),
+    onReplay: () => activeGame?.replayLast(),
+    runs: runStore.list(),
   });
 
-  workspace.append(stageColumn, sidePanel);
+  workspace.append(stageColumn, sidePanel.element);
 
   shell.append(topbar, workspace, createTimeline());
   root.append(shell);
 
-  activeGame = startGame(canvas);
+  activeGame = startGame(canvas, {
+    runStore,
+    onRunsChanged: (runs) => sidePanel.setRuns(runs),
+  });
 
   if (import.meta.hot) {
     import.meta.hot.dispose(() => {
