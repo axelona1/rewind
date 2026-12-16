@@ -1,4 +1,4 @@
-import { getFireworksApiKey, requestNexusJson } from './fireworks';
+import { getFireworksApiKey, requestNexusJson } from './fireworks.js';
 import {
   errorResponse,
   guardAiRequest,
@@ -6,13 +6,13 @@ import {
   methodNotAllowed,
   readJsonBody,
   type HandlerDeps,
-} from './http';
-import { buildProposeMessages } from './prompts';
+} from './http.js';
+import { buildProposeMessages } from './prompts.js';
 import {
   normalizeParamSchema,
   proposeInputSchema,
   validateProposeOutput,
-} from './schemas';
+} from './schemas.js';
 
 export function createProposeHandler(deps: HandlerDeps = {}) {
   return async function POST(request: Request): Promise<Response> {

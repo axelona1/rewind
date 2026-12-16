@@ -1,4 +1,4 @@
-import type { RunResult, SimEvent, SpotId } from '../engine';
+import type { RunResult, SimEvent, SpotId } from '../engine/index.js';
 
 /** Version tag for the mechanics params used by the playtest build. */
 export const PLAYTEST_PARAMS_VERSION = 'default-v1';

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { buildProposeMessages, buildRefineMessages } from './prompts';
-import { canonicalParamSchema } from './schemas';
-import { DEFAULT_MECHANICS_PARAMS } from '../src/engine/mechanics';
+import { buildProposeMessages, buildRefineMessages } from './prompts.js';
+import { canonicalParamSchema } from './schemas.js';
+import { DEFAULT_MECHANICS_PARAMS } from '../src/engine/mechanics.js';
 
 describe('Nexus prompts prefer minimal fixes', () => {
   it('tells /api/propose and /api/refine to prefer the smallest change and avoid extreme values', () => {

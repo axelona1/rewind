@@ -1,10 +1,10 @@
-import type { ChatMessage } from './fireworks';
+import type { ChatMessage } from './fireworks.js';
 import type {
   DiagnoseInput,
   ParamSpec,
   ProposeInput,
   RefineInput,
-} from './schemas';
+} from './schemas.js';
 
 function userJson(value: unknown, compact = false): string {
   return compact ? JSON.stringify(value) : JSON.stringify(value, null, 2);

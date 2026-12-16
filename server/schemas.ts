@@ -3,7 +3,7 @@ import {
   MECHANICS_PARAMS,
   MECHANICS_PARAM_KEYS,
   type MechanicsParamSpec,
-} from '../src/engine/mechanics';
+} from '../src/engine/mechanics.js';
 
 export const SPOT_IDS = ['late-gap', 'long-gap', 'low-ceiling', 'dash-gap'] as const;
 export const PERSONA_IDS = ['novice', 'average', 'expert'] as const;

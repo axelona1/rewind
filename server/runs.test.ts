@@ -9,14 +9,14 @@ import {
   resolveUpstashConfig,
   RunStorageConfigError,
   type RunStorage,
-} from './runStore';
-import { createRunsHandler } from './runs';
-import { createCounterRateLimiter } from './rateLimit';
+} from './runStore.js';
+import { createRunsHandler } from './runs.js';
+import { createCounterRateLimiter } from './rateLimit.js';
 import {
   MAX_NICKNAME_LENGTH,
   MAX_PLAYTEST_RUNS_PER_PLAYER,
   type StoredRealRun,
-} from '../src/playtest/protocol';
+} from '../src/playtest/protocol.js';
 
 const TEST_ENV = {
   DEMO_ACCESS_CODE: 'demo-access-code',

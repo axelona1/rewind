@@ -1,4 +1,4 @@
-import type { ValidationResult } from './schemas';
+import type { ValidationResult } from './schemas.js';
 
 export const FIREWORKS_ENDPOINT = 'https://api.fireworks.ai/inference/v1/chat/completions';
 export const NEXUS_MODEL = 'auto';

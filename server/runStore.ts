@@ -3,7 +3,7 @@ import path from 'node:path';
 import {
   MAX_PLAYTEST_RUNS_PER_PLAYER,
   type StoredRealRun,
-} from '../src/playtest/protocol';
+} from '../src/playtest/protocol.js';
 
 export const RUNS_REDIS_KEY = 'rewind:playtest:runs:v1';
 

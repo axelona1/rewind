@@ -1,4 +1,4 @@
-import { getFireworksApiKey, requestNexusJson } from './fireworks';
+import { getFireworksApiKey, requestNexusJson } from './fireworks.js';
 import {
   errorResponse,
   guardAiRequest,
@@ -6,9 +6,9 @@ import {
   methodNotAllowed,
   readJsonBody,
   type HandlerDeps,
-} from './http';
-import { buildDiagnoseMessages } from './prompts';
-import { diagnoseInputSchema, validateDiagnoseOutput } from './schemas';
+} from './http.js';
+import { buildDiagnoseMessages } from './prompts.js';
+import { diagnoseInputSchema, validateDiagnoseOutput } from './schemas.js';
 
 export function createDiagnoseHandler(deps: HandlerDeps = {}) {
   return async function POST(request: Request): Promise<Response> {

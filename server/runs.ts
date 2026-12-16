@@ -1,23 +1,23 @@
-import { checkAccessCode, checkPlaytestCode } from './access';
-import { methodNotAllowed, readJsonBody } from './http';
-import { SPOT_IDS } from './schemas';
-import { validatePlaytestRunSubmission } from './playtestSchemas';
+import { checkAccessCode, checkPlaytestCode } from './access.js';
+import { methodNotAllowed, readJsonBody } from './http.js';
+import { SPOT_IDS } from './schemas.js';
+import { validatePlaytestRunSubmission } from './playtestSchemas.js';
 import {
   defaultRunRateLimiter,
   getClientIp,
   type CounterRateLimiter,
-} from './rateLimit';
+} from './rateLimit.js';
 import {
   resolveRunStore,
   RunStorageConfigError,
   type RunStorage,
-} from './runStore';
+} from './runStore.js';
 import {
   MAX_PLAYTEST_RUNS_PER_PLAYER,
   type GroupedRealRuns,
   type StoredRealRun,
-} from '../src/playtest/protocol';
-import type { SpotId } from '../src/engine';
+} from '../src/playtest/protocol.js';
+import type { SpotId } from '../src/engine/index.js';
 
 export interface RunsHandlerDeps {
   env?: Record<string, string | undefined>;

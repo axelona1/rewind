@@ -1,5 +1,5 @@
-import { checkAccessCode } from './access';
-import type { HandlerDeps } from './http';
+import { checkAccessCode } from './access.js';
+import type { HandlerDeps } from './http.js';
 
 /**
  * Health endpoint. Web-standard handler, deployed as a Vercel Function

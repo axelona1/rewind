@@ -1,4 +1,4 @@
-import { getFireworksApiKey, requestNexusJson } from './fireworks';
+import { getFireworksApiKey, requestNexusJson } from './fireworks.js';
 import {
   errorResponse,
   guardAiRequest,
@@ -6,14 +6,14 @@ import {
   methodNotAllowed,
   readJsonBody,
   type HandlerDeps,
-} from './http';
-import { buildRefineMessages } from './prompts';
+} from './http.js';
+import { buildRefineMessages } from './prompts.js';
 import {
   canonicalParamSchema,
   normalizeParamSchema,
   refineInputSchema,
   validateProposeOutput,
-} from './schemas';
+} from './schemas.js';
 
 export function createRefineHandler(deps: HandlerDeps = {}) {
   return async function POST(request: Request): Promise<Response> {

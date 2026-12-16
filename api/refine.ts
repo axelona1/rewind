@@ -1,4 +1,4 @@
-export { POST } from '../server/refine';
+export { POST } from '../server/refine.js';
 
 // Keep the function alive long enough for a single Nexus call (up to 20 s).
 export const maxDuration = 30;

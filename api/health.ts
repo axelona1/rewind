@@ -1,1 +1,1 @@
-export { GET } from '../server/health';
+export { GET } from '../server/health.js';

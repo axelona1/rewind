@@ -1,4 +1,4 @@
-import { createRunsHandler } from '../server/runs';
+import { createRunsHandler } from '../server/runs.js';
 
 const handler = createRunsHandler();
 

@@ -1,17 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_MECHANICS_PARAMS } from '../src/engine/mechanics';
-import { createDiagnoseHandler } from './diagnose';
+import { DEFAULT_MECHANICS_PARAMS } from '../src/engine/mechanics.js';
+import { createDiagnoseHandler } from './diagnose.js';
 import {
   FIREWORKS_ENDPOINT,
   NEXUS_MODEL,
   extractJsonObject,
   getFireworksApiKey,
-} from './fireworks';
-import { createProposeHandler } from './propose';
-import { createRefineHandler } from './refine';
-import { ACCESS_MESSAGE } from './access';
-import { createHealthHandler } from './health';
-import { createRateLimiter, RATE_LIMIT_MAX_LOOPS } from './rateLimit';
+} from './fireworks.js';
+import { createProposeHandler } from './propose.js';
+import { createRefineHandler } from './refine.js';
+import { ACCESS_MESSAGE } from './access.js';
+import { createHealthHandler } from './health.js';
+import { createRateLimiter, RATE_LIMIT_MAX_LOOPS } from './rateLimit.js';
 import {
   canonicalParamSchema,
   diagnoseInputSchema,
@@ -20,7 +20,7 @@ import {
   validateDiagnoseOutput,
   validateProposeOutput,
   type ProposeOutput,
-} from './schemas';
+} from './schemas.js';
 
 const LOCK_HEIGHT_REQUEST = "late jumps feel unfair, don't change jump height";
 const TEST_ACCESS_CODE = 'test-code';

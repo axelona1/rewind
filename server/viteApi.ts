@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { bodyTooLargeResponse, MAX_BODY_BYTES } from './http';
+import { bodyTooLargeResponse, MAX_BODY_BYTES } from './http.js';
 
 export type ApiHandler = (request: Request) => Promise<Response> | Response;
 

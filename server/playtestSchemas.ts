@@ -2,8 +2,8 @@ import { z } from 'zod';
 import {
   MAX_NICKNAME_LENGTH,
   MAX_PLAYER_ID_LENGTH,
-} from '../src/playtest/protocol';
-import { formatZodIssues, spotIdSchema } from './schemas';
+} from '../src/playtest/protocol.js';
+import { formatZodIssues, spotIdSchema } from './schemas.js';
 
 export const MAX_PLAYTEST_INPUT_FRAMES = 12_000;
 export const MAX_PLAYTEST_EVENTS = 2_000;

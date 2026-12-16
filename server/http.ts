@@ -1,8 +1,8 @@
 import type { ZodError } from 'zod';
-import { checkAccessCode } from './access';
-import { NexusError } from './fireworks';
-import { checkRateLimit, defaultRateLimiter, type RateLimiter } from './rateLimit';
-import { formatZodIssues } from './schemas';
+import { checkAccessCode } from './access.js';
+import { NexusError } from './fireworks.js';
+import { checkRateLimit, defaultRateLimiter, type RateLimiter } from './rateLimit.js';
+import { formatZodIssues } from './schemas.js';
 
 export const MAX_BODY_BYTES = 32 * 1024;
 
