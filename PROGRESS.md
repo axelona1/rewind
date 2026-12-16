@@ -22,6 +22,15 @@ Read `SPEC.md` (Spanish, product spec) and `README.md` first. Stack: Vite 8 + Ty
   - **Patch notes** in designer language + **diff table** (Param | Old | New) of changed params.
   - **Export JSON** button downloads `rewind-<spot>-<patch>.json` with accepted params, patch notes, contracts, regression results, per-persona metrics and loop stats (`src/ui/exportPatch.ts`).
   - **Router trace model chips:** one colored chip per distinct served model, shown when different steps were served by different models; row dots match the chip color.
+- **P8 — Showcase polish + pre-showcase checks (tag `showcase-v1` marks the commit before this):**
+  - **Mock audit:** no mocked/fake API responses in app code paths. The only mocks are in `server/nexus.test.ts` (`fetchImpl` mocked in tests); browser code always calls real `/api/diagnose`, `/api/propose`, `/api/refine`, and Vite middleware/Vercel handlers always call the Fireworks Nexus endpoint with the server-side key.
+  - **Live counter:** measures real wall time of the whole loop and splits it: `Round N · X simulations · total s` / `AI x.x s · simulation y.y s` (AI = time awaiting Nexus calls, simulation = remaining loop wall time; baseline is sequential after diagnose so the two partition wall time). Final result meta and export JSON (`loop.aiMs`, `loop.simMs`) include the same split.
+  - **Dev toggle:** temporary Ghost debug panel is hidden by default behind a small `Dev` button in the top bar (`data-action="toggle-dev"`); toggling shows the panel and opens the details.
+  - **Look/layout:** graphite background, electric cyan accents, coral BEFORE, mint AFTER, amber partial results, consistent spacing/type. Inspector pinned top block has Router trace + live counter, then diagnosis → patch → contracts → regression → results (actions/status). Game centered, timeline at the bottom.
+  - **Game renderer:** night forest with layered parallax silhouettes/stars/fireflies, glowing spirit player with wispy tail, deterministic particles on jump and landing, soft coral/mint ghost trails.
+  - **Split replay:** each half zooms a camera onto the death spot (with gentle follow so the spirit stays in frame) and draws up to 30 soft ghost trails per half (coral failures, mint successes) with legend; slide/fade opening transition + stage glow.
+  - **Counter highlight:** short CSS pulse when each round ends.
+  - Verified end-to-end with the real Nexus API in Chrome (late-gap death → diagnose → propose → 3,600 simulations → passing patch → split BEFORE/AFTER), at 1920x1080 and 1280x720 (no page scroll at either size; Inspector scrolls internally).
 - **Tests:** `npm test` = 13 files, 69 tests passing. Server tests use mocked fetch only, no network.
 
 ## Architecture
@@ -62,11 +71,11 @@ Grid 32x18, tile 30 px. Start `(36, 360)`; floor top y=390; goal `{x:930,y:414,w
 
 ## Known issues / open TODOs
 
-- **P8/P9 not started:** final visual polish, presets, robust error/retry UI, About/disclosure, full English README, Vercel deploy.
+- **P9 not started:** presets, robust error/retry UI, About/disclosure, full English README, Vercel deploy.
 - Real Nexus output can vary in patch names/contracts; validation/retry handles bad shapes. `refine` can take ~10 s (still within 20 s). Local Nexus check needs the key in `.env`.
-- Fix loop verified end-to-end in the browser with mocked `/api/diagnose` + `/api/propose` (not against live Nexus): saved low-ceiling test → jumpVelocity 12.1 candidate red ("breaks low-ceiling: 27.0% → 0.0%") and not selected; smallest passing patch selected over a higher-success larger one; amber AFTER when exact inputs still fall; export download contains params/notes/contracts/metrics.
+- Fix loop verified end-to-end in the browser with mocked `/api/diagnose` + `/api/propose` earlier, and again after P8 against the live Nexus API (late-gap death → diagnose/propose → split replay); saved low-ceiling test → jumpVelocity 12.1 candidate red ("breaks low-ceiling: 27.0% → 0.0%") and not selected; smallest passing patch selected over a higher-success larger one; amber AFTER when exact inputs still fall; export download contains params/notes/contracts/metrics/loop timing split.
 - Router trace shows model chips only when ≥ 2 distinct served models were seen (`error` responses are not counted as models).
 - The submitted death run is auto-saved as a test, so it also appears in the Regression section alongside earlier saved tests (its spot trial rates mirror the main metrics; its ghost replay uses the recorded inputs).
-- Inspector body scrolls internally at 1280x720 when Ghost debug/Nexus result is open (page itself fits 720); saved runs/tests and the Regression section are below the fold.
+- Inspector body scrolls internally at 1280x720; Router trace + counter stay pinned at the top. Saved runs/tests and the Regression section are below the fold.
 - `low-ceiling` window is intentionally very tight (2 frames); `dash-gap` trial phase is sensitive to the exact approach-floor start (x=662) and col 22 ceiling — retune tests if those tiles change.
 - External Playwright verification scripts live outside the repo (temp), not in `npm test`.

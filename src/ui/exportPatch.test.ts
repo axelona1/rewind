@@ -92,6 +92,8 @@ function makeOutcome(): FixOutcome {
     rounds: 1,
     simulations: 1200,
     elapsedMs: 1234,
+    aiMs: 800,
+    simMs: 434,
     spotId: 'late-gap',
   };
 }

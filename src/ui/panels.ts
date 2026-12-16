@@ -33,6 +33,7 @@ export interface SidePanelHandle {
   setDeathReview(review: DeathReview | null): void;
   addRouterTrace(entry: RouterTraceEntry): void;
   setFixCounter(text: string | null): void;
+  pulseFixCounter(): void;
   setFixProgress(text: string | null, tone?: 'neutral' | 'error' | 'success'): void;
   showFixResult(outcome: FixOutcome): void;
   clearFixResult(): void;
@@ -261,7 +262,7 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
   testsList.className = 'saved-tests';
 
   testsSection.append(testsHead, testsList);
-  deathView.append(summary, form, fixCounter, fixProgress, fixResultHost, testsSection);
+  deathView.append(summary, form, fixProgress, fixResultHost, testsSection);
 
   // --- Router trace (always at the top of the Inspector) ------------------
   const routerSection = document.createElement('section');
@@ -296,7 +297,12 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
 
   routerSection.append(routerHead, routerModels, routerList);
 
-  body.append(routerSection);
+  // Router trace and the live loop counter sit pinned at the top of the Inspector.
+  const topBlock = document.createElement('div');
+  topBlock.className = 'panel__top';
+  topBlock.append(routerSection, fixCounter);
+
+  body.append(topBlock);
   if (options.debugPanel) {
     body.append(options.debugPanel);
   }
@@ -349,9 +355,31 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     saveButton.textContent = saved ? 'Saved as test' : 'Save as test';
   }
 
+  let counterPulseTimer: number | null = null;
+
   function setFixCounter(text: string | null): void {
     fixCounter.hidden = text === null;
     fixCounter.textContent = text ?? '';
+    if (text === null) {
+      fixCounter.classList.remove('fix-counter--pulse');
+    }
+  }
+
+  function pulseFixCounter(): void {
+    if (fixCounter.hidden) {
+      return;
+    }
+    fixCounter.classList.remove('fix-counter--pulse');
+    // Restart the CSS animation on every round-end highlight.
+    void fixCounter.offsetWidth;
+    fixCounter.classList.add('fix-counter--pulse');
+    if (counterPulseTimer !== null) {
+      window.clearTimeout(counterPulseTimer);
+    }
+    counterPulseTimer = window.setTimeout(() => {
+      fixCounter.classList.remove('fix-counter--pulse');
+      counterPulseTimer = null;
+    }, 900);
   }
 
   function setFixProgress(
@@ -505,7 +533,9 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     statusMeta.className = 'fix-result__meta';
     statusMeta.textContent = `Round ${outcome.rounds} · ${outcome.simulations.toLocaleString(
       'en-US',
-    )} simulations · ${(outcome.elapsedMs / 1000).toFixed(1)} s`;
+    )} simulations · ${(outcome.elapsedMs / 1000).toFixed(1)} s · AI ${(
+      outcome.aiMs / 1000
+    ).toFixed(1)} s · simulation ${(outcome.simMs / 1000).toFixed(1)} s`;
     status.append(statusMeta);
 
     const changeSizeLine = document.createElement('p');
@@ -675,8 +705,6 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
       regressionBlock.append(candidateList);
     }
 
-    section.append(status, diagnosisBlock, patchBlock, contractsBlock, regressionBlock);
-
     const actions = document.createElement('div');
     actions.className = 'fix-actions';
 
@@ -705,13 +733,19 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     applied.hidden = true;
     fixAppliedNote = applied;
 
-    section.append(actions, applied);
+    // Inspector order: diagnosis, patch, contracts, regression, then results.
+    const resultsBlock = document.createElement('div');
+    resultsBlock.className = 'fix-block fix-results';
+    resultsBlock.dataset.role = 'fix-results';
+    resultsBlock.append(status, actions, applied);
+
+    section.append(diagnosisBlock, patchBlock, contractsBlock, regressionBlock, resultsBlock);
     fixResultHost.append(section);
 
-    // Bring the diagnosis, contracts and action buttons into view.
+    // Bring the diagnosis, patch, contracts and regression into view below the pinned top.
     const hostTop =
       fixResultHost.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
-    body.scrollTop = Math.max(0, hostTop - 8);
+    body.scrollTop = Math.max(0, hostTop - topBlock.offsetHeight - 8);
   }
 
   function setRequestRunning(running: boolean): void {
@@ -964,6 +998,7 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     setDeathReview,
     addRouterTrace,
     setFixCounter,
+    pulseFixCounter,
     setFixProgress,
     showFixResult,
     clearFixResult,

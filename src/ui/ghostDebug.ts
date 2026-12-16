@@ -90,7 +90,7 @@ export function createGhostDebug(options: GhostDebugOptions): GhostDebugHandle {
 
   const details = document.createElement('details');
   details.className = 'ghost-debug';
-  details.open = true;
+  details.open = false;
   details.dataset.role = 'ghost-debug';
 
   const summary = document.createElement('summary');

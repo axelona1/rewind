@@ -80,10 +80,36 @@ interface ActiveSplit {
   totalFrames: number;
   beforeStats: SplitPaneStats;
   afterStats: SplitPaneStats;
+  beforeGhosts: GhostTrail[];
+  afterGhosts: GhostTrail[];
+  openedAt: number;
   frame: number;
   holdFrames: number;
   beforeSuccess: boolean;
   afterSuccess: boolean;
+}
+
+/** Sample up to 30 ghost trails evenly from a persona's 300 ghost runs. */
+function sampleGhostTrails(ghosts: GhostMetrics['ghosts'], maxTrails = 30): GhostTrail[] {
+  if (!ghosts || ghosts.length === 0) {
+    return [];
+  }
+  const count = Math.min(maxTrails, ghosts.length);
+  const picked: GhostTrail[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const ghostIndex =
+      count === ghosts.length
+        ? index
+        : Math.round((index * (ghosts.length - 1)) / Math.max(1, count - 1));
+    const ghost = ghosts[ghostIndex];
+    picked.push({ trail: ghost.trail, success: ghost.success, offset: ghost.offset });
+  }
+  return picked;
+}
+
+function trailsForMetrics(metrics: Record<PersonaId, GhostMetrics>): GhostTrail[] {
+  const source = metrics.average ?? metrics.novice ?? metrics.expert;
+  return sampleGhostTrails(source?.ghosts ?? []);
 }
 
 export function simulateSplitReplaySide(
@@ -262,6 +288,7 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
       const beforeState = split.beforeStates[Math.min(split.frame, split.beforeStop)];
       const afterState = split.afterStates[Math.min(split.frame, split.afterStop)];
 
+      const transition = Math.min(1, Math.max(0, (performance.now() - split.openedAt) / 460));
       renderSplit(ctx, LEVEL, {
         frame: split.frame,
         totalFrames: split.totalFrames,
@@ -269,7 +296,12 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
         afterState,
         before: split.beforeStats,
         after: split.afterStats,
+        beforeGhosts: split.beforeGhosts,
+        afterGhosts: split.afterGhosts,
+        spotId: split.request.spotId,
+        transition,
       });
+      canvas.parentElement?.classList.add('is-split');
 
       canvas.dataset.frame = String(split.frame);
       canvas.dataset.status = afterState.status;
@@ -301,6 +333,7 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
       return;
     }
 
+    canvas.parentElement?.classList.remove('is-split');
     delete canvas.dataset.splitFrame;
     delete canvas.dataset.splitTotal;
     delete canvas.dataset.beforeStatus;
@@ -458,21 +491,7 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
       return;
     }
 
-    const all = metrics.ghosts;
-    const maxTrails = 30;
-    const count = Math.min(maxTrails, all.length);
-    const picked: GhostTrail[] = [];
-
-    for (let index = 0; index < count; index += 1) {
-      const ghostIndex =
-        count === all.length
-          ? index
-          : Math.round((index * (all.length - 1)) / Math.max(1, count - 1));
-      const ghost = all[ghostIndex];
-      picked.push({ trail: ghost.trail, success: ghost.success, offset: ghost.offset });
-    }
-
-    ghostTrails = picked;
+    ghostTrails = sampleGhostTrails(metrics.ghosts);
     publish();
   }
 
@@ -507,6 +526,9 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
         request.afterVerdict.statusText,
         request.afterVerdict.detailText,
       ),
+      beforeGhosts: trailsForMetrics(request.beforeMetrics),
+      afterGhosts: trailsForMetrics(request.afterMetrics),
+      openedAt: performance.now(),
       frame: 0,
       holdFrames: 0,
       beforeSuccess: beforeSim.success,

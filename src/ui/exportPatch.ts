@@ -64,7 +64,13 @@ export interface PatchExport {
     detailText: string | null;
     averageGhostSuccess: number;
   };
-  loop: { rounds: number; simulations: number; elapsedMs: number };
+  loop: {
+    rounds: number;
+    simulations: number;
+    elapsedMs: number;
+    aiMs: number;
+    simMs: number;
+  };
 }
 
 /** Build the JSON payload exported for the selected patch. */
@@ -158,6 +164,8 @@ export function buildPatchExport(outcome: FixOutcome): PatchExport {
       rounds: outcome.rounds,
       simulations: outcome.simulations,
       elapsedMs: Math.round(outcome.elapsedMs),
+      aiMs: Math.round(outcome.aiMs),
+      simMs: Math.round(outcome.simMs),
     },
   };
 }

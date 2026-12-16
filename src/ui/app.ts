@@ -49,9 +49,21 @@ export function mountApp(root: HTMLElement): void {
 
   const status = document.createElement('span');
   status.className = 'pill';
-  status.textContent = 'P7 · Regression & results';
+  status.textContent = 'Nexus Auto · live loop';
 
-  topbar.append(brand, status);
+  const topActions = document.createElement('div');
+  topActions.className = 'topbar__actions';
+
+  const devToggle = document.createElement('button');
+  devToggle.type = 'button';
+  devToggle.className = 'dev-toggle';
+  devToggle.dataset.action = 'toggle-dev';
+  devToggle.setAttribute('aria-pressed', 'false');
+  devToggle.title = 'Toggle developer tools (ghost debug)';
+  devToggle.textContent = 'Dev';
+
+  topActions.append(status, devToggle);
+  topbar.append(brand, topActions);
 
   const workspace = document.createElement('main');
   workspace.className = 'workspace';
@@ -80,6 +92,8 @@ export function mountApp(root: HTMLElement): void {
   activeTimeline = timeline;
 
   const debugHost = document.createElement('div');
+  debugHost.className = 'dev-drawer';
+  debugHost.hidden = true;
   let fixLoop: FixLoopHandle | null = null;
 
   const sidePanel = createSidePanel(LEVEL, {
@@ -130,7 +144,15 @@ export function mountApp(root: HTMLElement): void {
     onRouterTrace: (entry) => sidePanel.addRouterTrace(entry),
   });
   activeGhostDebug = ghostDebug;
+  ghostDebug.setOpen(false);
   debugHost.append(ghostDebug.element);
+
+  devToggle.addEventListener('click', () => {
+    const open = debugHost.hidden !== false;
+    debugHost.hidden = !open;
+    devToggle.setAttribute('aria-pressed', String(open));
+    ghostDebug.setOpen(open);
+  });
 
   workspace.append(stageColumn, sidePanel.element);
 
@@ -146,7 +168,6 @@ export function mountApp(root: HTMLElement): void {
       splitSummary.hide();
       timeline.setReview(review);
       sidePanel.setDeathReview(review);
-      ghostDebug.setOpen(review === null);
     },
     onScrub: (frame) => timeline.setScrub(frame),
   });

@@ -39,6 +39,10 @@ export interface FixOutcome {
   rounds: number;
   simulations: number;
   elapsedMs: number;
+  /** Wall time spent waiting on Nexus API calls (ms). */
+  aiMs: number;
+  /** Wall time spent on local simulation/evaluation (ms). */
+  simMs: number;
   spotId: SpotId;
 }
 

@@ -435,19 +435,45 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
     const allEvaluations: Array<{ evaluation: PatchEvaluation; round: number }> = [];
     let diagnosisText = '';
     let feelTerms: string[] = [];
+    let aiMs = 0;
+    let aiStartedAt: number | null = null;
 
     options.panel.setFixProgress(null);
+
+    const counterText = (roundValue: number, elapsedMs: number, aiTotalMs: number): string => {
+      const total = Math.max(0, elapsedMs);
+      const ai = Math.max(0, Math.min(total, aiTotalMs));
+      const simulation = Math.max(0, total - ai);
+      return `Round ${roundValue} · ${simulations.toLocaleString('en-US')} simulations · ${(
+        total / 1000
+      ).toFixed(1)} s\nAI ${(ai / 1000).toFixed(1)} s · simulation ${(simulation / 1000).toFixed(1)} s`;
+    };
 
     const updateCounter = (): void => {
       if (token !== runToken) {
         return;
       }
-      const elapsedMs = performance.now() - start;
-      options.panel.setFixCounter(
-        `Round ${round} · ${simulations.toLocaleString('en-US')} simulations · ${(
-          elapsedMs / 1000
-        ).toFixed(1)} s`,
-      );
+      const now = performance.now();
+      const activeAiMs =
+        aiMs + (aiStartedAt !== null ? Math.max(0, now - aiStartedAt) : 0);
+      options.panel.setFixCounter(counterText(round, now - start, activeAiMs));
+    };
+
+    const callNexus = async <T extends NexusMeta>(
+      step: string,
+      endpoint: string,
+      body: unknown,
+    ): Promise<T> => {
+      aiStartedAt = performance.now();
+      try {
+        return await postNexus<T>(step, endpoint, body, deadline, token);
+      } finally {
+        if (aiStartedAt !== null) {
+          aiMs += performance.now() - aiStartedAt;
+          aiStartedAt = null;
+        }
+        updateCounter();
+      }
     };
 
     updateCounter();
@@ -666,6 +692,8 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         regressions: entry.evaluation.regressions,
         selected: entry.evaluation === evaluation,
       }));
+      const aiTotalMs = Math.max(0, Math.min(elapsedMs, aiMs));
+      const simTotalMs = Math.max(0, elapsedMs - aiTotalMs);
 
       return {
         run: runData,
@@ -689,6 +717,8 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         rounds: roundsCount,
         simulations,
         elapsedMs,
+        aiMs: aiTotalMs,
+        simMs: simTotalMs,
         spotId: deathSpotId,
       };
     };
@@ -703,44 +733,33 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         .map(formatEvent);
 
       options.panel.setFixProgress('Calling /api/diagnose…');
-      const [diagnose] = await Promise.all([
-        postNexus<DiagnoseResponse>(
-          'diagnose',
-          '/api/diagnose',
-          {
-            request,
-            spotId: deathSpotId,
-            cause: review.cause ?? 'fall',
-            measuredFacts,
-            eventSummary,
-            params: beforeParams,
-          },
-          deadline,
-          token,
-        ),
-        ensureBaseline(PERSONA_IDS.map((persona) => ({ spotId: deathSpotId, persona }))),
-      ]);
+      const diagnose = await callNexus<DiagnoseResponse>('diagnose', '/api/diagnose', {
+        request,
+        spotId: deathSpotId,
+        cause: review.cause ?? 'fall',
+        measuredFacts,
+        eventSummary,
+        params: beforeParams,
+      });
       checkAlive();
       diagnosisText = diagnose.diagnosis;
       feelTerms = Array.isArray(diagnose.feelTerms) ? diagnose.feelTerms : [];
       options.panel.setFixProgress(`Diagnosed: ${diagnosisText}`);
 
+      // Baseline ghost run (sequential so AI wait and simulation time partition wall time).
+      await ensureBaseline(PERSONA_IDS.map((persona) => ({ spotId: deathSpotId, persona })));
+      checkAlive();
       checkDeadline();
+
       options.panel.setFixProgress('Calling /api/propose…');
-      let proposal = await postNexus<ProposeResponse>(
-        'propose',
-        '/api/propose',
-        {
-          request,
-          diagnosis: diagnosisText,
-          params: beforeParams,
-          paramSchema: paramSchemaForNexus(),
-          spotId: deathSpotId,
-          baselineMetrics: buildBaselineMetrics(baselineCache, deathSpotId),
-        },
-        deadline,
-        token,
-      );
+      let proposal = await callNexus<ProposeResponse>('propose', '/api/propose', {
+        request,
+        diagnosis: diagnosisText,
+        params: beforeParams,
+        paramSchema: paramSchemaForNexus(),
+        spotId: deathSpotId,
+        baselineMetrics: buildBaselineMetrics(baselineCache, deathSpotId),
+      });
       checkAlive();
 
       while (true) {
@@ -767,6 +786,8 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         }
 
         roundsRun = round;
+        updateCounter();
+        options.panel.pulseFixCounter();
         const passing = roundEvaluations.filter((evaluation) => evaluation.passed);
         if (passing.length > 0) {
           selected = selectBestEvaluation(passing);
@@ -781,21 +802,13 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         const nextRound = round + 1;
         checkDeadline();
         options.panel.setFixProgress(`Round ${round}: no patch passed — calling /api/refine…`);
-        proposal = await postNexus<ProposeResponse>(
-          'refine',
-          '/api/refine',
-          {
-            request,
-            previousPatches: proposal.patches,
-            results: roundEvaluations.map((evaluation, index) =>
-              toRefineResult(evaluation, index),
-            ),
-            round: nextRound,
-            paramSchema: paramSchemaForNexus(),
-          },
-          deadline,
-          token,
-        );
+        proposal = await callNexus<ProposeResponse>('refine', '/api/refine', {
+          request,
+          previousPatches: proposal.patches,
+          results: roundEvaluations.map((evaluation, index) => toRefineResult(evaluation, index)),
+          round: nextRound,
+          paramSchema: paramSchemaForNexus(),
+        });
         checkAlive();
         round = nextRound;
         updateCounter();
@@ -807,11 +820,8 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
 
       const elapsedMs = performance.now() - start;
       stopTimer();
-      options.panel.setFixCounter(
-        `Round ${roundsRun} · ${simulations.toLocaleString('en-US')} simulations · ${(
-          elapsedMs / 1000
-        ).toFixed(1)} s`,
-      );
+      aiStartedAt = null;
+      options.panel.setFixCounter(counterText(roundsRun, elapsedMs, aiMs));
       options.panel.setFixProgress(null);
       options.panel.setRequestRunning(false);
 
@@ -837,11 +847,8 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         if (selected) {
           const outcome = buildOutcome(selected, roundsRun || round, elapsedMs);
           lastOutcome = outcome;
-          options.panel.setFixCounter(
-            `Round ${roundsRun || round} · ${simulations.toLocaleString(
-              'en-US',
-            )} simulations · ${(elapsedMs / 1000).toFixed(1)} s`,
-          );
+          aiStartedAt = null;
+          options.panel.setFixCounter(counterText(roundsRun || round, elapsedMs, aiMs));
           options.panel.showFixResult(outcome);
           options.panel.setFixApplied('none');
           options.panel.setFixProgress(
@@ -854,11 +861,8 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
       }
 
       const message = error instanceof Error ? error.message : String(error);
-      options.panel.setFixCounter(
-        `Round ${round} · ${simulations.toLocaleString('en-US')} simulations · ${(
-          elapsedMs / 1000
-        ).toFixed(1)} s`,
-      );
+      aiStartedAt = null;
+      options.panel.setFixCounter(counterText(round, elapsedMs, aiMs));
       options.panel.setFixProgress(
         isTimeout
           ? 'Fix loop stopped after 20 s before a patch could be evaluated.'
