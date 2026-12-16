@@ -55,6 +55,8 @@ export interface RegressionCheck {
   exactAfter: boolean;
   drop: number;
   passed: boolean;
+  /** True when this saved test is on the death spot the request targets (judged by contracts only). */
+  targetSpot: boolean;
   message: string;
 }
 

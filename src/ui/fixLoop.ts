@@ -268,6 +268,7 @@ function toRefineResult(evaluation: PatchEvaluation, patchIndex: number): unknow
       replayBefore: regression.replayBefore,
       replayAfter: regression.replayAfter,
       drop: regression.drop,
+      targetSpot: regression.targetSpot,
       message: regression.message,
     })),
     failedRegressions: evaluation.regressions
@@ -685,6 +686,7 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         const afterRun = candidateRunMap.get(test.id);
         return summarizeRegression({
           test,
+          targetSpotId: deathSpotId,
           spotBefore,
           spotAfter,
           replayBefore: beforeRun?.successRate ?? 0,

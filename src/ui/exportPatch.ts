@@ -45,6 +45,7 @@ export interface PatchExport {
     exactBefore: boolean;
     exactAfter: boolean;
     drop: number;
+    targetSpot: boolean;
     message: string;
   }>;
   metrics: {
@@ -147,6 +148,7 @@ export function buildPatchExport(outcome: FixOutcome): PatchExport {
       exactBefore: regression.exactBefore,
       exactAfter: regression.exactAfter,
       drop: Number(regression.drop.toFixed(6)),
+      targetSpot: regression.targetSpot,
       message: regression.message,
     })),
     metrics: {

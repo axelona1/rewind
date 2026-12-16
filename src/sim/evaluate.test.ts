@@ -202,6 +202,45 @@ describe('saved-test regression checks', () => {
     expect(check.message).toMatch(/^breaks low-ceiling: 27\.0% → 0\.0%$/);
   });
 
+  it('judges the target spot only by contracts, ignoring a drop over 5 points there', () => {
+    const dashGapTest: RegressionTestSpec = {
+      ...lowCeilingTest,
+      id: 'test-dash-gap',
+      label: 'Test 1 · dash-gap',
+      spotId: 'dash-gap',
+      run: { ...lowCeilingTest.run, id: 'test-dash-gap', deathSpotId: 'dash-gap' },
+    };
+    const check = summarizeRegression({
+      test: dashGapTest,
+      targetSpotId: 'dash-gap',
+      spotBefore: 0.88,
+      spotAfter: 0.65,
+      replayBefore: 0.7,
+      replayAfter: 0.1,
+      exactBefore: false,
+      exactAfter: false,
+    });
+    expect(check.targetSpot).toBe(true);
+    expect(check.passed).toBe(true);
+    expect(check.message).toBe('target spot: judged by contracts');
+  });
+
+  it('still guards another saved test when the target spot is different', () => {
+    const check = summarizeRegression({
+      test: lowCeilingTest,
+      targetSpotId: 'dash-gap',
+      spotBefore: 0.27,
+      spotAfter: 0,
+      replayBefore: 0.2,
+      replayAfter: 0.2,
+      exactBefore: false,
+      exactAfter: false,
+    });
+    expect(check.targetSpot).toBe(false);
+    expect(check.passed).toBe(false);
+    expect(check.message).toMatch(/^breaks low-ceiling/);
+  });
+
   it('breaks in red when the recorded replay success rate drops more than 5 points', () => {
     const check = summarizeRegression({
       test: lowCeilingTest,

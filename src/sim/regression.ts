@@ -18,6 +18,11 @@ export type { RegressionCheck };
 
 export interface RegressionInput {
   test: RegressionTestSpec;
+  /**
+   * Death spot the user's request is about. Saved tests on this spot are judged
+   * only by the AI-written contracts, so the drop guard does not apply to them.
+   */
+  targetSpotId?: SpotId | null;
   /** Average-persona ghost success on the test's spot trial, before the patch. */
   spotBefore: number | null;
   /** Average-persona ghost success on the test's spot trial, after the patch. */
@@ -41,7 +46,8 @@ function exceedsLimit(drop: number): boolean {
 /**
  * Compare one saved test against a candidate patch. The test fails when the
  * spot-trial success rate or the recorded-run ghost replay success rate drops
- * more than REGRESSION_DROP_LIMIT (5 points).
+ * more than REGRESSION_DROP_LIMIT (5 points). The target spot (the death spot
+ * the request is about) is excluded: it is judged only by the contracts.
  */
 export function summarizeRegression(input: RegressionInput): RegressionCheck {
   const { test } = input;
@@ -49,11 +55,14 @@ export function summarizeRegression(input: RegressionInput): RegressionCheck {
     input.spotBefore !== null && input.spotAfter !== null ? input.spotBefore - input.spotAfter : 0;
   const replayDrop = input.replayBefore - input.replayAfter;
   const drop = Math.max(spotDrop, replayDrop);
-  const passed = !exceedsLimit(spotDrop) && !exceedsLimit(replayDrop);
+  const targetSpot = input.targetSpotId != null && test.spotId === input.targetSpotId;
+  const passed = targetSpot || (!exceedsLimit(spotDrop) && !exceedsLimit(replayDrop));
   const spotName = test.spotId ?? test.label;
 
   let message: string;
-  if (passed) {
+  if (targetSpot) {
+    message = 'target spot: judged by contracts';
+  } else if (passed) {
     if (input.spotBefore !== null && input.spotAfter !== null) {
       message = `${spotName}: ${formatPercent(input.spotBefore)} → ${formatPercent(input.spotAfter)}`;
     } else {
@@ -83,6 +92,7 @@ export function summarizeRegression(input: RegressionInput): RegressionCheck {
     exactAfter: input.exactAfter,
     drop,
     passed,
+    targetSpot,
     message,
   };
 }

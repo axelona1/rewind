@@ -529,10 +529,15 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
         item.dataset.spotId = regression.spotId;
       }
       item.dataset.status = regression.passed ? 'pass' : 'fail';
+      item.dataset.targetSpot = String(regression.targetSpot);
 
       const statusEl = document.createElement('span');
       statusEl.className = 'fix-regression__status';
-      statusEl.textContent = regression.passed ? 'PASS' : 'FAIL';
+      statusEl.textContent = regression.targetSpot
+        ? 'TARGET'
+        : regression.passed
+          ? 'PASS'
+          : 'FAIL';
       const testEl = document.createElement('span');
       testEl.className = 'fix-regression__test';
       testEl.textContent = regression.label;

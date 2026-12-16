@@ -1,4 +1,4 @@
 export { POST } from '../server/diagnose';
 
-// Keep the function alive long enough for the 20 s Nexus timeout.
-export const maxDuration = 20;
+// Keep the function alive long enough for a single Nexus call (up to 20 s).
+export const maxDuration = 30;

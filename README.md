@@ -61,7 +61,7 @@ The repository includes `vercel.json`, so the Vite frontend and the `/api/*` fun
    - `DEMO_ACCESS_CODE` — the code testers must pass as `?code=...`.
 3. Deploy. The share link is `https://<your-deployment>/?code=<DEMO_ACCESS_CODE>`.
 
-`vercel.json` uses the Vite framework preset (`npm run build`, output `dist/`) and gives the API functions a 20 second `maxDuration`. The Vercel functions in `api/` re-export the same Web-standard handlers used by the Vite dev middleware.
+`vercel.json` uses the Vite framework preset (`npm run build`, output `dist/`) and gives the API functions a 30 second `maxDuration` (a single Nexus call can take up to 20 seconds). The Vercel functions in `api/` re-export the same Web-standard handlers used by the Vite dev middleware.
 
 ### API protection
 

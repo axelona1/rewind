@@ -63,6 +63,7 @@ function makeOutcome(): FixOutcome {
         exactAfter: true,
         drop: 0,
         passed: true,
+        targetSpot: false,
         message: 'late-gap: 10.0% → 50.0%',
       },
     ],
