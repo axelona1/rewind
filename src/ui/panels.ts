@@ -1,5 +1,6 @@
 import type { Level, MechanicsParams, Run } from '../engine';
 import { formatNumber } from '../sim/evaluate';
+import { ACCESS_MESSAGE, getAccessCode } from './accessCode';
 import { createButton } from './buttons';
 import type { DeathReview } from './deathReview';
 import { downloadPatchExport } from './exportPatch';
@@ -36,9 +37,12 @@ export interface SidePanelHandle {
   pulseFixCounter(): void;
   setFixProgress(text: string | null, tone?: 'neutral' | 'error' | 'success'): void;
   showFixResult(outcome: FixOutcome): void;
+  showFixError(message: string): void;
   clearFixResult(): void;
   setFixApplied(state: FixAppliedState): void;
   setRequestRunning(running: boolean): void;
+  setRequestText(text: string): void;
+  setAccessNotice(visible: boolean): void;
 }
 
 const CONTROLS: ReadonlyArray<{ keys: string; action: string; hint?: string }> = [
@@ -297,10 +301,17 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
 
   routerSection.append(routerHead, routerModels, routerList);
 
+  const accessNotice = document.createElement('p');
+  accessNotice.className = 'access-notice';
+  accessNotice.dataset.role = 'access-notice';
+  accessNotice.setAttribute('role', 'status');
+  accessNotice.textContent = ACCESS_MESSAGE;
+  accessNotice.hidden = Boolean(getAccessCode());
+
   // Router trace and the live loop counter sit pinned at the top of the Inspector.
   const topBlock = document.createElement('div');
   topBlock.className = 'panel__top';
-  topBlock.append(routerSection, fixCounter);
+  topBlock.append(routerSection, fixCounter, accessNotice);
 
   body.append(topBlock);
   if (options.debugPanel) {
@@ -394,6 +405,38 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
   function clearFixResult(): void {
     fixResultHost.replaceChildren();
     fixAppliedNote = null;
+  }
+
+  function showFixError(message: string): void {
+    clearFixResult();
+    setFixProgress(null);
+
+    const section = document.createElement('div');
+    section.className = 'fix-error';
+    section.dataset.role = 'fix-error';
+    section.setAttribute('role', 'alert');
+
+    const messageEl = document.createElement('p');
+    messageEl.className = 'fix-error__message';
+    messageEl.dataset.role = 'fix-error-message';
+    messageEl.textContent = message;
+
+    const retryButton = createButton('Retry', { variant: 'primary' });
+    retryButton.classList.add('fix-error__retry');
+    retryButton.dataset.action = 'retry-fix';
+    retryButton.addEventListener('click', () => options.onTryAgain?.());
+
+    section.append(messageEl, retryButton);
+    fixResultHost.append(section);
+  }
+
+  function setRequestText(text: string): void {
+    textarea.value = text;
+    hideFeedback();
+  }
+
+  function setAccessNotice(visible: boolean): void {
+    accessNotice.hidden = !visible;
   }
 
   function setFixApplied(state: FixAppliedState): void {
@@ -890,6 +933,12 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
       return;
     }
 
+    if (!getAccessCode()) {
+      setAccessNotice(true);
+      showFeedback(ACCESS_MESSAGE, 'error');
+      return;
+    }
+
     store.saveTest(currentReview.run, requestText);
     renderSavedTests();
     updateSaveButton();
@@ -1001,8 +1050,11 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     pulseFixCounter,
     setFixProgress,
     showFixResult,
+    showFixError,
     clearFixResult,
     setFixApplied,
     setRequestRunning,
+    setRequestText,
+    setAccessNotice,
   };
 }

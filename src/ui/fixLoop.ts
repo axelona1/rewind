@@ -19,6 +19,12 @@ import {
   type RegressionTestSpec,
 } from '../sim/regression';
 import type { GhostMetrics, RunGhostMetrics } from '../sim/types';
+import {
+  ACCESS_CODE_HEADER,
+  ACCESS_MESSAGE,
+  clearAccessCode,
+  getAccessCode,
+} from './accessCode';
 import { buildAfterVerdict, type AfterVerdict } from './afterVerdict';
 import type { DeathReview } from './deathReview';
 import type { CandidateSummary, FixOutcome } from './fixTypes';
@@ -30,7 +36,10 @@ import { measureLedgeJump, type LedgeJumpBracket } from './timeline';
 export const FIX_LOOP_GHOST_COUNT = 300;
 export const FIX_LOOP_SEED = 20261216;
 export const FIX_LOOP_MAX_ROUNDS = 3;
-export const FIX_LOOP_BUDGET_MS = 20_000;
+export const FIX_LOOP_BUDGET_MS = 30_000;
+export const FIX_LOOP_CALL_TIMEOUT_MS = 20_000;
+/** After round 2, only start a third refine call if the loop is still fast. */
+export const FIX_LOOP_ROUND3_SOFT_LIMIT_MS = 8_000;
 
 interface NexusMeta {
   servedModel: string;
@@ -53,6 +62,7 @@ export interface FixLoopOptions {
   applyCurrentParams: (params: MechanicsParams) => void;
   onSplit: (outcome: FixOutcome) => void;
   onStopSplit: () => void;
+  onAccessDenied?: () => void;
 }
 
 export interface FixLoopHandle {
@@ -67,6 +77,22 @@ export interface FixLoopHandle {
 class CancelledError extends Error {}
 
 class TimeoutError extends Error {}
+
+class AccessDeniedError extends Error {}
+
+let fallbackLoopCounter = 0;
+
+function createLoopId(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // Fall through to the timestamp/counter id.
+  }
+  fallbackLoopCounter += 1;
+  return `loop-${Date.now().toString(36)}-${fallbackLoopCounter}`;
+}
 
 function findDeathSpot(run: Run): SpotId | null {
   if (run.deathSpotId) {
@@ -271,11 +297,13 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
     body: unknown,
     deadline: number,
     token: number,
+    loopId: string,
   ): Promise<T> {
     const started = performance.now();
-    const remaining = deadline - started;
+    const callDeadline = Math.min(deadline, started + FIX_LOOP_CALL_TIMEOUT_MS);
+    const remaining = callDeadline - started;
     if (remaining <= 0) {
-      throw new TimeoutError('Fix loop exceeded 20 s.');
+      throw new TimeoutError('Fix loop exceeded its time budget.');
     }
 
     const controller = new AbortController();
@@ -287,10 +315,19 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
       controller.abort();
     }, remaining);
 
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Loop-Id': loopId,
+    };
+    const accessCode = getAccessCode();
+    if (accessCode) {
+      headers[ACCESS_CODE_HEADER] = accessCode;
+    }
+
     try {
       const response = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(body),
         signal: controller.signal,
       });
@@ -305,12 +342,26 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
       if (!response.ok) {
         const errorBody = data as {
           error?: string;
+          code?: string;
           details?: string;
           servedModel?: string;
           latencyMs?: number;
           promptTokens?: number;
           completionTokens?: number;
         } | null;
+        const isAccessError =
+          response.status === 401 ||
+          response.status === 403 ||
+          errorBody?.code === 'ACCESS_CODE_REQUIRED';
+        if (isAccessError) {
+          if (token === runToken) {
+            traceAdded = true;
+            clearAccessCode();
+            options.panel.setAccessNotice(true);
+            options.onAccessDenied?.();
+          }
+          throw new AccessDeniedError(ACCESS_MESSAGE);
+        }
         const message = errorBody?.error
           ? `${errorBody.error}${errorBody.details ? ` (${errorBody.details})` : ''}`
           : `Request failed with status ${response.status}`;
@@ -371,7 +422,7 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
             latencyMs: performance.now() - started,
           });
         }
-        throw new TimeoutError('Fix loop exceeded 20 s.');
+        throw new TimeoutError('Nexus took more than 20 seconds.');
       }
       if (!traceAdded) {
         options.panel.addRouterTrace({
@@ -410,11 +461,21 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
     options.panel.setFixApplied('none');
     options.panel.setRequestRunning(true);
 
+    if (!getAccessCode()) {
+      options.panel.setRequestRunning(false);
+      options.panel.setAccessNotice(true);
+      options.panel.setFixCounter(null);
+      options.panel.showFixError(ACCESS_MESSAGE);
+      return;
+    }
+
     if (!deathSpotId) {
       options.panel.setRequestRunning(false);
       options.panel.setFixProgress('This run has no recorded death spot to fix.', 'error');
       return;
     }
+
+    const loopId = createLoopId();
 
     const savedTests = options.runStore.listTests();
     const regressionTests = buildRegressionTests(savedTests);
@@ -466,7 +527,7 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
     ): Promise<T> => {
       aiStartedAt = performance.now();
       try {
-        return await postNexus<T>(step, endpoint, body, deadline, token);
+        return await postNexus<T>(step, endpoint, body, deadline, token, loopId);
       } finally {
         if (aiStartedAt !== null) {
           aiMs += performance.now() - aiStartedAt;
@@ -487,7 +548,7 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
 
     const checkDeadline = (): void => {
       if (performance.now() >= deadline) {
-        throw new TimeoutError('Fix loop exceeded 20 s.');
+        throw new TimeoutError('Fix loop exceeded its time budget.');
       }
     };
 
@@ -799,6 +860,14 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
           break;
         }
 
+        if (
+          round >= 2 &&
+          performance.now() - start > FIX_LOOP_ROUND3_SOFT_LIMIT_MS
+        ) {
+          selected = selectBestEvaluation(allEvaluations.map((entry) => entry.evaluation));
+          break;
+        }
+
         const nextRound = round + 1;
         checkDeadline();
         options.panel.setFixProgress(`Round ${round}: no patch passed — calling /api/refine…`);
@@ -838,37 +907,31 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
       const elapsedMs = performance.now() - start;
       stopTimer();
       options.panel.setRequestRunning(false);
-      const isTimeout =
-        error instanceof TimeoutError ||
-        (error instanceof Error && /timed out|20 s|time budget/i.test(error.message));
-
-      if (isTimeout && allEvaluations.length > 0 && diagnosisText) {
-        selected = selectBestEvaluation(allEvaluations.map((entry) => entry.evaluation));
-        if (selected) {
-          const outcome = buildOutcome(selected, roundsRun || round, elapsedMs);
-          lastOutcome = outcome;
-          aiStartedAt = null;
-          options.panel.setFixCounter(counterText(roundsRun || round, elapsedMs, aiMs));
-          options.panel.showFixResult(outcome);
-          options.panel.setFixApplied('none');
-          options.panel.setFixProgress(
-            'Stopped at 20 s — closest patch shown as failed.',
-            'error',
-          );
-          options.onSplit(outcome);
-          return;
-        }
-      }
-
-      const message = error instanceof Error ? error.message : String(error);
       aiStartedAt = null;
       options.panel.setFixCounter(counterText(round, elapsedMs, aiMs));
-      options.panel.setFixProgress(
-        isTimeout
-          ? 'Fix loop stopped after 20 s before a patch could be evaluated.'
-          : `Fix loop failed: ${message}`,
-        'error',
-      );
+
+      const isTimeout =
+        error instanceof TimeoutError ||
+        (error instanceof Error && /timed out|20 s|30 s|time budget/i.test(error.message));
+      const isAccessDenied = error instanceof AccessDeniedError;
+
+      let message: string;
+      if (isAccessDenied) {
+        message = ACCESS_MESSAGE;
+        options.panel.setAccessNotice(true);
+        options.onAccessDenied?.();
+      } else if (isTimeout) {
+        message =
+          'Nexus took more than 20 seconds or the loop timed out. No live result was shown — press Retry.';
+      } else {
+        const detail = (error instanceof Error ? error.message : String(error)).replace(/\.+$/, '');
+        message = `Nexus failed: ${detail}. No live result was shown — press Retry.`;
+      }
+
+      lastOutcome = null;
+      options.panel.setFixProgress(null);
+      options.panel.clearFixResult();
+      options.panel.showFixError(message);
     }
   }
 

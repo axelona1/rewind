@@ -2,100 +2,127 @@
 
 > Play it. Break it. Fix it. Prove it.
 
-REWIND is a web tool for tuning platformer game feel. Describe how a jump should feel, and a fast AI loop adjusts the mechanics, replays your exact inputs and proves the fix with hundreds of simulated players.
+REWIND is a web tool for tuning platformer game feel. You play a short deterministic level. When you die, you describe what felt wrong in plain language ("late jumps feel unfair, don't change jump height"). An ultra-fast AI loop on Fireworks Nexus Auto proposes patches with testable contracts, replays your exact inputs and hundreds of simulated ghost players, checks regressions against saved runs, and shows an honest before/after result.
 
-The project is currently at **P5: Fireworks Nexus Auto API endpoints**. The full fix loop in the UI is not wired yet; the temporary Ghost debug panel has a working **Nexus check**. See [`SPEC.md`](./SPEC.md) for the full product spec (in Spanish).
+## The problem
 
-## Requirements
+Tuning how a platformer feels is trial and error. You change a number, play again, and hope the jump feels better without breaking another gap. Worse, "floaty" and "unfair" are design words, not slider values. REWIND turns each failed jump into a test: it translates designer language into concrete mechanics and contracts, proves the fix with simulated players, and replays the exact same keys before and after so you can see what changed.
 
-- Node.js 20 or newer
-- npm
+## Run locally
 
-## Scripts
+Requirements: Node.js 20 or newer and npm.
 
 ```bash
-npm install      # install dependencies
-npm run dev      # start Vite and open the playable 960x540 stage
-npm run build    # type-check and build the production bundle into dist/
-npm test         # run the Vitest suite once
-npm run preview  # preview the production build locally
+npm install
+cp .env.example .env
+# edit .env:
+# FIREWORKS_API_KEY=...   (server-side only, never sent to the browser)
+# DEMO_ACCESS_CODE=...    (required on every /api route)
+npm run dev
 ```
 
-## Play
+Open the local URL Vite prints. To use the AI panel, open it with `?code=<your DEMO_ACCESS_CODE>` once, for example:
+
+```text
+http://localhost:5173/?code=your-access-code
+```
+
+The client reads the code once from the URL, keeps it in `sessionStorage`, removes it from the address bar and sends it in the `X-Demo-Access-Code` header. Without a valid code the game, timeline, ghosts and saved runs still work, and the AI panel shows: **AI fixes need the access code from the submission**.
+
+### Demo presets
+
+Use the **Demo** menu in the top bar for three one-click scenarios. Each loads a death recorded with scripted inputs through the real engine and fills in the design request; you still press **Submit request** and the AI loop runs for real.
+
+| Preset | Recorded death | Request |
+| --- | --- | --- |
+| Late jump | `late-gap`, jump pressed 2 frames after leaving the ledge | late jumps feel unfair, don't change jump height |
+| Floaty jump | `long-gap`, early jump release on the 150 px gap | the jump feels too floaty, keep the same height |
+| Hard but fair | `dash-gap`, no dash across the 210 px pit | make this gap hard but fair: 60-70% success for average players |
+
+If a Nexus call fails or takes more than 20 seconds (and the loop itself is capped at 30 seconds / 3 rounds, with a third refine round only when time allows), REWIND shows a clear error with a **Retry** button and never presents cached or fake results. If no candidate passes all contracts, the closest failed patch is shown and clearly marked **NO PASSING PATCH — CLOSEST FAILED**.
+
+### Play controls
 
 | Key | Action |
 | --- | --- |
 | `←` `→` | Run — or scrub one frame at a time while dead |
 | `Z` | Jump (hold for full height, release early to cut it) |
 | `X` | Dash (once per airtime, refreshed on landing) |
-| `R` | Restart from the start (also exits a replay) |
-| `P` | Replay the latest saved Run at normal speed |
+| `R` | Restart from the start |
+| `P` | Replay the latest saved Run |
 
-Cross the late gap, long gap, low-ceiling corridor and dash gap to reach the goal. Falling into a pit freezes the run on the death frame. Use the bottom timeline (click, drag, or `←` `→`) to inspect the last 3 seconds with a faint path trail, measured ledge/jump bracket, event markers, and the death Inspector. Press `R` to restart or `P` to replay the last saved Run.
+## Deploy on Vercel
 
-The temporary **Ghost debug** panel at the top of the Inspector runs 300 seeded ghosts for a chosen spot and persona, shows success rate, timing window and measured milliseconds, and draws up to 30 translucent ghost trails on the canvas.
+The repository includes `vercel.json`, so the Vite frontend and the `/api/*` functions deploy together.
 
-## Layout
+1. Import the repository into Vercel.
+2. Set the environment variables in **Project Settings → Environment Variables** for Production (and Preview if desired):
+   - `FIREWORKS_API_KEY` — Fireworks API key, server-side only.
+   - `DEMO_ACCESS_CODE` — the code testers must pass as `?code=...`.
+3. Deploy. The share link is `https://<your-deployment>/?code=<DEMO_ACCESS_CODE>`.
+
+`vercel.json` uses the Vite framework preset (`npm run build`, output `dist/`) and gives the API functions a 20 second `maxDuration`. The Vercel functions in `api/` re-export the same Web-standard handlers used by the Vite dev middleware.
+
+### API protection
+
+- Every `/api/*` route (`/api/health`, `/api/diagnose`, `/api/propose`, `/api/refine`) requires the `X-Demo-Access-Code` header matching the server-only `DEMO_ACCESS_CODE`. Missing or invalid codes get `401` with the access message.
+- Best-effort per-IP rate limit in the server handlers: at most **20 AI loops per IP per hour**. One loop is counted once across its diagnose/propose/refine calls via an `X-Loop-Id` header; requests without a loop id each count as one loop.
+- Request bodies are capped at 32 KB and the design request text is capped at 500 characters.
+- The Fireworks API key and the access code are never logged or returned to the browser.
+
+## Architecture
 
 ```text
 src/
-  engine/   deterministic 60 Hz simulation, events, Run recorder/replay, hashing
-            (no DOM, no Date.now, no Math.random)
-  render/   stateless Canvas 2D drawing, overlays, path trail, ghost trails
-  ui/       DOM shell, Inspector, scrub timeline, ghost debug, input loop, RunStore
-  sim/      spot trials, seeded personas/PRNG, ghost runs, Web Worker pool + fallback
-server/     Node API handlers, Fireworks client, zod schemas, prompts, dev middleware
-api/        Vercel Functions entrypoints (re-export from server/)
-vite.config.ts  mounts the same API handlers as middleware under /api for npm run dev
+  engine/    Deterministic 60 Hz simulation (no DOM, no Date.now, no Math.random):
+             fixed-step physics, 13 tunables with min/max ranges, 32x18 tile level,
+             4 problem spots, input recording/replay, state hashing
+  render/    Stateless Canvas 2D rendering: night forest, spirit player, ghost trails,
+             split BEFORE/AFTER replay
+  sim/       Headless ghost simulation in Web Workers (2–4 worker pool + fallback):
+             seeded personas (novice/average/expert), scripted spot trials, timing
+             windows, contracts, regression checks, seeded PRNG
+  ui/        DOM shell: playtest loop, scrub timeline, Inspector, fix loop, Router trace,
+             presets, About panel, access-code handling, export JSON
+  presets/   Recorded preset Runs (scripted inputs through the real engine) as JSON
+server/      Web-standard API handlers, Fireworks client, zod schemas/prompts,
+             access-code check, best-effort rate limiter, dev middleware adapter
+api/         Vercel Function entrypoints re-exporting the server handlers
+vite.config.ts  Loads .env server-side and mounts the same /api handlers for dev
 ```
 
-### Engine notes
+### Engine
 
-- `step(state, input, params)` advances exactly one 1/60 s frame and returns a new state. Input is a bitmask: left, right, jump, dash. `stepWithEvents(...)` returns the same next state plus the frame's event log.
-- All 13 tunables live in `MECHANICS_PARAMS` with defaults, min/max ranges and units; `coyoteFrames` and `jumpBufferFrames` default to `0`.
-- The level is a 32×18 tile grid (30 px tiles) with a start, a goal and four trigger zones: `late-gap`, `long-gap`, `low-ceiling`, `dash-gap`.
-- `late-gap`: with defaults, pressing jump 1–3 frames after walking off the ledge fails; `coyoteFrames: 4` makes those late jumps succeed.
-- `long-gap`: a 150 px pit (cols 10–14) landing on a raised 60 px pillar; needs an almost full-height, well-timed jump (7-frame window).
-- `low-ceiling`: a 150 px pit under a ceiling at y=210 that cuts the jump arc; the default jump passes only with a late full jump, while `jumpVelocity` about 10% higher hits the ceiling earlier and falls short.
-- `dash-gap`: a 210 px pit under a 1-tile ceiling. A full default dash covers 132 px; the gap needs almost all of it. Cutting the dash to 122 px or raising `gravityDown` to `0.92` makes it uncrossable even with frame-perfect jump variants.
-- The render loop uses `requestAnimationFrame` only to paint; the simulation advances in whole fixed steps from an accumulator.
+`step(state, input, params, level)` advances exactly one 1/60 s frame and returns a new state. Inputs are bitmasks (left, right, jump, dash). Every live run records the per-frame input mask from spawn to death or goal as a `Run { id, levelId, params, inputs, events, result, deathSpotId? }`. Replays are deterministic and covered by tests.
 
-### Recording and replay
+The level has four problem spots: `late-gap`, `long-gap`, `low-ceiling`, and `dash-gap`. All 13 tunables live in `MECHANICS_PARAMS` with min/max ranges (`coyoteFrames` and `jumpBufferFrames` default to 0).
 
-- Every live run records its per-frame input bitmask from spawn to death or goal as a `Run { id, levelId, params, inputs, events, result, deathSpotId? }`.
-- Events: `left_ground(frame, x)`, `jump_pressed(frame)`, `jump_started(frame)`, `landed(frame)`, `dash_started(frame)`, `died(frame, cause, spotId)`, `reached_goal(frame)`.
-- `simulateRun(run, params, level)` replays a Run headless with any params and returns `{ finalState, events, result, stateHash }`. `stateAtFrame(run, params, level, frame)` returns the exact state at a frame. `hashState(state)` hashes every state field with 64-bit FNV-1a.
-- `RunStore` keeps the newest 10 Runs in memory and mirrors them to `localStorage` under `rewind.runs.v1`; storage access is guarded with `try/catch`.
-- Replays run at normal 60 Hz speed with a `REPLAY` badge and `FRAME n / total` counter. `R` exits replay into a fresh live run.
+### Ghosts and evaluation
 
-### Death review
+Ghosts replay a spot trial or a recorded Run with seeded timing offsets per persona: novice (late and imprecise), average, and expert (precise). 300 ghosts per persona/spot run in parallel Web Workers with deterministic seeded sampling, so the same seed always produces the same metrics. Local evaluation checks every contract (`maxJumpHeight`, `successRate`, `timingWindow`, `timeToLand`), ranks passing patches by smallest change, and replays every saved test as a regression guard (a drop over 5 points fails the patch).
 
-- Dying freezes the run on the death frame. The Timeline shows the last 3 seconds (up to 180 frames, one tick per frame) with icons and labels for `left ground`, `jump pressed`, `jump started`, `landed`, `dash`, and `died`.
-- Click/drag the timeline or use `←` `→` while dead to scrub. The canvas redraws the exact `stateAtFrame` state with a faint path trail and a `DEATH REVIEW` badge.
-- If jump was pressed after the last ledge departure, a bracket measures the gap as a fact: e.g. `jump pressed 2 frames after leaving the ledge`.
-- The Inspector shows spot id, cause, and death frame, plus a “What should change?” box with quick chips (`too floaty`, `late jumps feel unfair`, `make this gap hard but fair`).
-- `Save as test` stores the Run under `rewind.tests.v1` via `RunStore`; saved tests survive the last-10 Runs cap. Submitting a request stores it with the saved test and shows `AI fix coming soon` (no AI call yet).
+### Server and Nexus
 
-### Ghost simulation and metrics
+The browser only calls `/api/diagnose`, `/api/propose`, and `/api/refine`. The server validates requests with zod (ranges, unknown params, contract shapes, plain-language constraints such as preserving jump height), calls Fireworks, validates the model JSON, retries once with the validation error if needed, and returns the validated payload plus router metadata (`servedModel`, `latencyMs`, token counts). The API key lives only in the server environment.
 
-- `src/sim/trials.ts` defines one scripted trial per problem spot: start just before the spot, run right, and press jump (`late-gap`, `long-gap`, `low-ceiling`) or dash (`dash-gap`) at a frame offset from the spot's reference frame. Success means crossing the spot exit alive.
-- `timingWindow(spotId, params)` sweeps offsets `-12..+12` and returns the successful offsets plus the width of the widest contiguous range. With defaults: `late-gap` `-12..0` (13 frames), `long-gap` `-6..0` (7 frames), `low-ceiling` `-1..0` (2 frames), `dash-gap` `-3..+3` (7 frames). `coyoteFrames: 4` widens `late-gap` to `-12..+4` (17 frames). `low-ceiling` fails every offset with `jumpVelocity: 12.1` (~10% higher), which is the regression guard for "don't change jump height".
-- `src/sim/personas.ts` is the single persona config: novice N(+2, 4) with 25% early jump releases, average N(+1, 2), expert N(0, 0.7). All sampling uses the seeded `mulberry32` PRNG — no `Math.random`.
-- `runGhosts(spotId, params, persona, n, seed)` returns `successRate`, `timingWindow`, `maxJumpHeight`, `timeToLand`, `deaths` by spot, and the `ghosts` list with trails. Same seed always gives identical metrics.
-- `ghostsFromRun(run, params, persona, n, seed)` shifts jump press/release frames of a recorded Run by persona offsets and replays it headless (used later for regression and before/after comparisons).
-- `runGhostBatch(requests, options)` runs N ghosts × K param candidates across a 2–4 worker pool (`src/sim/ghost.worker.ts`) and falls back to the main thread if workers are unavailable or fail. Specs are sampled on the main thread and merged by index, so metrics are identical regardless of worker scheduling.
-- The Ghost debug panel uses a fixed seed (`20261216`) and 300 ghosts; in headless Chrome the full run takes about 130–170 ms including worker startup.
+## How Nexus is used
 
-### Nexus Auto API
+Inside REWIND, the server calls the OpenAI-compatible Fireworks endpoint `https://api.fireworks.ai/inference/v1/chat/completions` with `model: "auto"` (Nexus Auto, open-weight models only). Each fix loop uses three steps: diagnose the death, propose 3 patches + contracts, and refine failed candidates for up to 3 rounds. Every response reports the model that actually served it; the **Router trace** panel shows each step, served model and latency. Nothing is forced or mocked in the app path: what Nexus returns is what the panel shows.
 
-- Server-side key only: copy `.env.example` to `.env` and set `FIREWORKS_API_KEY`. The key is read from `.env` by Vite's dev middleware or from the Vercel environment; it is never sent to the browser, logged, or committed. `.env` stays in `.gitignore`.
-- `npm run dev` serves `/api/health`, `/api/diagnose`, `/api/propose` and `/api/refine` through Vite middleware that calls the same handlers as the Vercel functions in `api/`.
-- Upstream call: `POST https://api.fireworks.ai/inference/v1/chat/completions` with `model: "auto"` and a 20 s total timeout (including retries and fallbacks).
-- JSON only: tries `response_format: { type: "json_object" }`; if the API rejects it, falls back to extracting the JSON object from text (including fenced blocks).
-- Zod validation rejects out-of-range values, unknown params/metrics/ops, wrong patch counts, bad contracts and missing plain-language constraints (e.g. “don't change jump height” requires a `maxJumpHeight` contract). Values are never clamped. On invalid output the model is retried once with the validation error included; then the endpoint returns a clear 502.
-- Endpoints (POST JSON): `/api/diagnose` → `{ diagnosis, feelTerms }`; `/api/propose` → `{ patches (exactly 3), contracts, patchNotes }`; `/api/refine` → same shape as propose. Every success also returns `{ servedModel, latencyMs, promptTokens, completionTokens }`.
-- UI: the temporary Ghost debug panel has a **Nexus check** button that calls `/api/propose` with the late-gap sample and shows the 3 patches, contracts, served model, latency and tokens. Each call adds a row to the **Router trace** at the top of the Inspector (`step`, served model, latency in ms).
-- Tests in `server/nexus.test.ts` use zod samples and mocked fetch only — no network calls.
+REWIND itself was also built during the hackathon with OpenCode connected to Nexus Auto (open-weight models only).
+
+## Testing
+
+```bash
+npm test          # Vitest suite: engine determinism, sim/evaluation, UI helpers, server handlers
+npm run build     # tsc --noEmit && vite build
+```
+
+Server tests use mocked fetch only (no network). They cover zod validation, retries, timeout handling, access-code rejection on every `/api` route, the 20-loop rate limit, oversized bodies and request text length. The bundled preset JSON files are validated against deterministic engine replay in the test suite.
+
+## AI assistance disclosure
+
+Built during the Fireworks Ultra-fast Buildathon (Dec 14-20, 2026). Code generated with OpenCode on Nexus Auto (open-weight models). Planning and spec written with help from Claude.
 
 ## Status
 
@@ -105,7 +132,7 @@ vite.config.ts  mounts the same API handlers as middleware under /api for npm ru
 - [x] P3 · Death screen, scrub timeline and saved tests
 - [x] P4 · Headless ghost trials, personas, worker pool and debug panel
 - [x] P5 · Fireworks Nexus Auto API, validation, Nexus check and Router trace
-- [ ] P6 · Full loop and before/after replay
-- [ ] P7 · Regression and results
-- [ ] P8 · Art and interface
-- [ ] P9 · Demo hardening
+- [x] P6 · Full loop and before/after replay
+- [x] P7 · Regression and results
+- [x] P8 · Art and interface
+- [x] P9 · Demo hardening: presets, honest errors/retry, access code, limits, About panel, README, Vercel config

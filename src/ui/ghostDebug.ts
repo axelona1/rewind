@@ -11,6 +11,7 @@ import { runGhosts } from '../sim/ghosts';
 import { runGhostsAsync } from '../sim/ghostPool';
 import { PERSONAS, PERSONA_IDS, type PersonaId } from '../sim/personas';
 import type { GhostMetrics, TimingWindow } from '../sim/types';
+import { ACCESS_CODE_HEADER, ACCESS_MESSAGE, getAccessCode } from './accessCode';
 import { createButton } from './buttons';
 import type { RouterTraceEntry } from './panels';
 
@@ -334,6 +335,15 @@ export function createGhostDebug(options: GhostDebugOptions): GhostDebugHandle {
       return;
     }
 
+    const accessCode = getAccessCode();
+    if (!accessCode) {
+      nexusStatus.className = 'ghost-debug__meta ghost-debug__meta--error';
+      nexusStatus.textContent = ACCESS_MESSAGE;
+      nexusResult.hidden = true;
+      nexusResult.replaceChildren();
+      return;
+    }
+
     nexusRunning = true;
     nexusButton.disabled = true;
     nexusButton.textContent = 'Asking Nexus…';
@@ -345,7 +355,10 @@ export function createGhostDebug(options: GhostDebugOptions): GhostDebugHandle {
     try {
       const response = await fetch('/api/propose', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          [ACCESS_CODE_HEADER]: accessCode,
+        },
         body: JSON.stringify(buildNexusSample()),
       });
       const text = await response.text();

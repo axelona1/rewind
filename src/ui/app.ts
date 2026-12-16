@@ -1,5 +1,8 @@
 import { LEVEL, type MechanicsParams } from '../engine';
+import { PRESETS, type PresetScenario } from '../presets';
 import { STAGE_HEIGHT, STAGE_WIDTH } from '../render/stage';
+import { captureAccessCodeFromUrl } from './accessCode';
+import { createAboutDialog } from './about';
 import { createFixLoopController, type FixLoopHandle } from './fixLoop';
 import { startGame, type GameHandle } from './game';
 import { createGhostDebug, type GhostDebugHandle } from './ghostDebug';
@@ -24,6 +27,7 @@ export function mountApp(root: HTMLElement): void {
   activeFixLoop?.destroy();
   activeFixLoop = null;
   root.replaceChildren();
+  captureAccessCodeFromUrl();
 
   const runStore = new RunStore();
   let currentParams: MechanicsParams = loadCurrentParams();
@@ -62,7 +66,6 @@ export function mountApp(root: HTMLElement): void {
   devToggle.title = 'Toggle developer tools (ghost debug)';
   devToggle.textContent = 'Dev';
 
-  topActions.append(status, devToggle);
   topbar.append(brand, topActions);
 
   const workspace = document.createElement('main');
@@ -136,8 +139,57 @@ export function mountApp(root: HTMLElement): void {
       activeGame?.stopSplitReplay();
       splitSummary.hide();
     },
+    onAccessDenied: () => sidePanel.setAccessNotice(true),
   });
   activeFixLoop = fixLoop;
+
+  const loadPreset = (preset: PresetScenario): void => {
+    applyCurrentParams(preset.run.params);
+    activeGame?.loadPresetRun(preset.run);
+    sidePanel.setRequestText(preset.request);
+  };
+
+  const demoMenu = document.createElement('details');
+  demoMenu.className = 'demo-menu';
+  demoMenu.dataset.role = 'demo-menu';
+
+  const demoSummary = document.createElement('summary');
+  demoSummary.className = 'demo-menu__summary';
+  demoSummary.textContent = 'Demo';
+  demoMenu.append(demoSummary);
+
+  const demoList = document.createElement('div');
+  demoList.className = 'demo-menu__list';
+  for (const preset of PRESETS) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'demo-menu__item';
+    item.dataset.action = 'load-preset';
+    item.dataset.presetId = preset.id;
+
+    const itemTitle = document.createElement('strong');
+    itemTitle.textContent = preset.title;
+    const itemDescription = document.createElement('span');
+    itemDescription.textContent = preset.description;
+
+    item.append(itemTitle, itemDescription);
+    item.addEventListener('click', () => {
+      demoMenu.open = false;
+      loadPreset(preset);
+    });
+    demoList.append(item);
+  }
+  demoMenu.append(demoList);
+
+  const about = createAboutDialog();
+  const aboutButton = document.createElement('button');
+  aboutButton.type = 'button';
+  aboutButton.className = 'topbar-button';
+  aboutButton.dataset.action = 'open-about';
+  aboutButton.textContent = 'About';
+  aboutButton.addEventListener('click', () => about.open());
+
+  topActions.append(status, demoMenu, aboutButton, devToggle);
 
   const ghostDebug = createGhostDebug({
     onResult: (metrics) => activeGame?.setGhostTrails(metrics),
@@ -156,7 +208,7 @@ export function mountApp(root: HTMLElement): void {
 
   workspace.append(stageColumn, sidePanel.element);
 
-  shell.append(topbar, workspace, timeline.element);
+  shell.append(topbar, workspace, timeline.element, about.element);
   root.append(shell);
 
   activeGame = startGame(canvas, {

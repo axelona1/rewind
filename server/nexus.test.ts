@@ -9,6 +9,9 @@ import {
 } from './fireworks';
 import { createProposeHandler } from './propose';
 import { createRefineHandler } from './refine';
+import { ACCESS_MESSAGE } from './access';
+import { createHealthHandler } from './health';
+import { createRateLimiter, RATE_LIMIT_MAX_LOOPS } from './rateLimit';
 import {
   canonicalParamSchema,
   diagnoseInputSchema,
@@ -20,6 +23,15 @@ import {
 } from './schemas';
 
 const LOCK_HEIGHT_REQUEST = "late jumps feel unfair, don't change jump height";
+const TEST_ACCESS_CODE = 'test-code';
+const TEST_ENV = {
+  FIREWORKS_API_KEY: 'test-key',
+  DEMO_ACCESS_CODE: TEST_ACCESS_CODE,
+};
+const AUTH_HEADERS = {
+  'Content-Type': 'application/json',
+  'X-Demo-Access-Code': TEST_ACCESS_CODE,
+};
 
 function validProposeOutput(): ProposeOutput {
   return {
@@ -228,13 +240,13 @@ describe('Nexus handlers with mocked fetch (no network)', () => {
     }) as typeof fetch;
 
     const handler = createProposeHandler({
-      env: { FIREWORKS_API_KEY: 'test-key' },
+      env: TEST_ENV,
       fetchImpl,
     });
     const response = await handler(
       new Request('http://localhost/api/propose', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: AUTH_HEADERS,
         body: JSON.stringify(proposePayload()),
       }),
     );
@@ -273,13 +285,13 @@ describe('Nexus handlers with mocked fetch (no network)', () => {
     }) as typeof fetch;
 
     const handler = createProposeHandler({
-      env: { FIREWORKS_API_KEY: 'test-key' },
+      env: TEST_ENV,
       fetchImpl,
     });
     const response = await handler(
       new Request('http://localhost/api/propose', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: AUTH_HEADERS,
         body: JSON.stringify(proposePayload()),
       }),
     );
@@ -304,7 +316,7 @@ describe('Nexus handlers with mocked fetch (no network)', () => {
       if (calls.length === 1) {
         return new Response(JSON.stringify({ error: 'response_format is not supported' }), {
           status: 400,
-          headers: { 'Content-Type': 'application/json' },
+          headers: AUTH_HEADERS,
         });
       }
       return chatResponse(
@@ -316,13 +328,13 @@ describe('Nexus handlers with mocked fetch (no network)', () => {
     }) as typeof fetch;
 
     const handler = createDiagnoseHandler({
-      env: { FIREWORKS_API_KEY: 'test-key' },
+      env: TEST_ENV,
       fetchImpl,
     });
     const response = await handler(
       new Request('http://localhost/api/diagnose', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: AUTH_HEADERS,
         body: JSON.stringify(diagnosePayload()),
       }),
     );
@@ -349,13 +361,13 @@ describe('Nexus handlers with mocked fetch (no network)', () => {
     }) as typeof fetch;
 
     const handler = createProposeHandler({
-      env: { FIREWORKS_API_KEY: 'test-key' },
+      env: TEST_ENV,
       fetchImpl,
     });
     const response = await handler(
       new Request('http://localhost/api/propose', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: AUTH_HEADERS,
         body: JSON.stringify(proposePayload()),
       }),
     );
@@ -370,13 +382,13 @@ describe('Nexus handlers with mocked fetch (no network)', () => {
   it('refine uses the canonical ranges and same output shape', async () => {
     const fetchImpl = (async () => chatResponse(JSON.stringify(validProposeOutput()))) as typeof fetch;
     const handler = createRefineHandler({
-      env: { FIREWORKS_API_KEY: 'test-key' },
+      env: TEST_ENV,
       fetchImpl,
     });
     const response = await handler(
       new Request('http://localhost/api/refine', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: AUTH_HEADERS,
         body: JSON.stringify({
           request: LOCK_HEIGHT_REQUEST,
           previousPatches: validProposeOutput().patches,
@@ -398,11 +410,14 @@ describe('Nexus handlers with mocked fetch (no network)', () => {
       calls += 1;
       return chatResponse('{}');
     }) as typeof fetch;
-    const handler = createDiagnoseHandler({ env: {}, fetchImpl });
+    const handler = createDiagnoseHandler({
+      env: { DEMO_ACCESS_CODE: TEST_ACCESS_CODE },
+      fetchImpl,
+    });
     const response = await handler(
       new Request('http://localhost/api/diagnose', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: AUTH_HEADERS,
         body: JSON.stringify(diagnosePayload()),
       }),
     );
@@ -423,19 +438,229 @@ describe('Nexus handlers with mocked fetch (no network)', () => {
     }) as typeof fetch;
 
     const handler = createDiagnoseHandler({
-      env: { FIREWORKS_API_KEY: 'test-key' },
+      env: TEST_ENV,
       fetchImpl,
       timeoutMs: 25,
     });
     const response = await handler(
       new Request('http://localhost/api/diagnose', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: AUTH_HEADERS,
         body: JSON.stringify(diagnosePayload()),
       }),
     );
     const body = (await response.json()) as { error: string };
     expect(response.status).toBe(504);
     expect(body.error).toMatch(/timed out/i);
+  });
+});
+
+describe('access code, rate limit and request limits', () => {
+  it('rejects AI requests without a valid access code and never calls upstream', async () => {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      return chatResponse('{}');
+    }) as typeof fetch;
+    const handler = createDiagnoseHandler({
+      env: TEST_ENV,
+      fetchImpl,
+      rateLimiter: createRateLimiter(),
+    });
+
+    const headerCases: Array<Record<string, string>> = [
+      { 'Content-Type': 'application/json' },
+      { 'Content-Type': 'application/json', 'X-Demo-Access-Code': 'wrong-code' },
+    ];
+    for (const headers of headerCases) {
+      const response = await handler(
+        new Request('http://localhost/api/diagnose', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(diagnosePayload()),
+        }),
+      );
+      const body = (await response.json()) as { error: string; code?: string };
+      expect(response.status).toBe(401);
+      expect(body.error).toBe(ACCESS_MESSAGE);
+      expect(body.code).toBe('ACCESS_CODE_REQUIRED');
+      expect(JSON.stringify(body)).not.toContain(TEST_ACCESS_CODE);
+    }
+
+    expect(calls).toBe(0);
+  });
+
+  it('requires the access code on every /api route including health', async () => {
+    const fetchImpl = (async () => chatResponse('{}')) as typeof fetch;
+    const routes = [
+      {
+        handler: createDiagnoseHandler({ env: TEST_ENV, fetchImpl, rateLimiter: createRateLimiter() }),
+        path: '/api/diagnose',
+        body: diagnosePayload(),
+      },
+      {
+        handler: createProposeHandler({ env: TEST_ENV, fetchImpl, rateLimiter: createRateLimiter() }),
+        path: '/api/propose',
+        body: proposePayload(),
+      },
+      {
+        handler: createRefineHandler({ env: TEST_ENV, fetchImpl, rateLimiter: createRateLimiter() }),
+        path: '/api/refine',
+        body: {
+          request: LOCK_HEIGHT_REQUEST,
+          previousPatches: validProposeOutput().patches,
+          results: [{ patchIndex: 0, failedContracts: [] }],
+          round: 2,
+        },
+      },
+    ];
+    for (const route of routes) {
+      const response = await route.handler(
+        new Request(`http://localhost${route.path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(route.body),
+        }),
+      );
+      expect(response.status).toBe(401);
+    }
+
+    const health = createHealthHandler({ env: TEST_ENV });
+    const denied = health(new Request('http://localhost/api/health'));
+    expect(denied.status).toBe(401);
+    expect(((await denied.json()) as { error: string }).error).toBe(ACCESS_MESSAGE);
+
+    const allowed = health(
+      new Request('http://localhost/api/health', {
+        headers: { 'X-Demo-Access-Code': TEST_ACCESS_CODE },
+      }),
+    );
+    expect(allowed.status).toBe(200);
+    expect(await allowed.json()).toEqual({ ok: true, service: 'rewind' });
+  });
+
+  it('triggers the rate limit after 20 AI loops for one IP', async () => {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      return chatResponse(JSON.stringify({ diagnosis: 'Jump was late.', feelTerms: ['late'] }));
+    }) as typeof fetch;
+    const handler = createDiagnoseHandler({
+      env: TEST_ENV,
+      fetchImpl,
+      rateLimiter: createRateLimiter(),
+    });
+
+    for (let index = 1; index <= RATE_LIMIT_MAX_LOOPS; index += 1) {
+      const response = await handler(
+        new Request('http://localhost/api/diagnose', {
+          method: 'POST',
+          headers: { ...AUTH_HEADERS, 'X-Loop-Id': `loop-${index}`, 'X-Forwarded-For': '203.0.113.7' },
+          body: JSON.stringify(diagnosePayload()),
+        }),
+      );
+      expect(response.status).toBe(200);
+    }
+    expect(calls).toBe(RATE_LIMIT_MAX_LOOPS);
+
+    const blocked = await handler(
+      new Request('http://localhost/api/diagnose', {
+        method: 'POST',
+        headers: { ...AUTH_HEADERS, 'X-Loop-Id': 'loop-21', 'X-Forwarded-For': '203.0.113.7' },
+        body: JSON.stringify(diagnosePayload()),
+      }),
+    );
+    const blockedBody = (await blocked.json()) as { error: string; code?: string };
+    expect(blocked.status).toBe(429);
+    expect(blockedBody.code).toBe('RATE_LIMITED');
+    expect(blockedBody.error).toMatch(/20 AI loops/);
+    expect(blocked.headers.get('Retry-After')).toBeTruthy();
+    expect(calls).toBe(RATE_LIMIT_MAX_LOOPS);
+  });
+
+  it('counts one loop once across diagnose/propose/refine when the loop id repeats', async () => {
+    const limiter = createRateLimiter({ maxLoops: 1 });
+    const fetchImpl = (async () =>
+      chatResponse(JSON.stringify(validProposeOutput()))) as typeof fetch;
+    const diagnoseHandler = createDiagnoseHandler({ env: TEST_ENV, fetchImpl, rateLimiter: limiter });
+    const proposeHandler = createProposeHandler({ env: TEST_ENV, fetchImpl, rateLimiter: limiter });
+    const headers = { ...AUTH_HEADERS, 'X-Loop-Id': 'same-loop', 'X-Forwarded-For': '203.0.113.8' };
+
+    const diagnose = await diagnoseHandler(
+      new Request('http://localhost/api/diagnose', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(diagnosePayload()),
+      }),
+    );
+    // Diagnose output validation rejects the propose-shaped payload, so the
+    // handler may return 502, but the loop must still be counted only once.
+    expect([200, 502]).toContain(diagnose.status);
+
+    const propose = await proposeHandler(
+      new Request('http://localhost/api/propose', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(proposePayload()),
+      }),
+    );
+    expect(propose.status).toBe(200);
+
+    const nextLoop = await proposeHandler(
+      new Request('http://localhost/api/propose', {
+        method: 'POST',
+        headers: { ...headers, 'X-Loop-Id': 'next-loop' },
+        body: JSON.stringify(proposePayload()),
+      }),
+    );
+    expect(nextLoop.status).toBe(429);
+  });
+
+  it('rejects oversized bodies and overly long request text', async () => {
+    const fetchImpl = (async () => chatResponse(JSON.stringify(validProposeOutput()))) as typeof fetch;
+    const handler = createProposeHandler({
+      env: TEST_ENV,
+      fetchImpl,
+      rateLimiter: createRateLimiter(),
+    });
+
+    const oversized = await handler(
+      new Request('http://localhost/api/propose', {
+        method: 'POST',
+        headers: AUTH_HEADERS,
+        body: 'x'.repeat(40_000),
+      }),
+    );
+    expect(oversized.status).toBe(413);
+
+    const longRequest = proposePayload();
+    longRequest.request = 'a'.repeat(501);
+    const tooLong = await handler(
+      new Request('http://localhost/api/propose', {
+        method: 'POST',
+        headers: AUTH_HEADERS,
+        body: JSON.stringify(longRequest),
+      }),
+    );
+    expect(tooLong.status).toBe(400);
+    const body = (await tooLong.json()) as { details?: string };
+    expect(body.details).toMatch(/500/);
+  });
+
+  it('treats "keep the same height" as a jump-height constraint', () => {
+    const paramSchema = canonicalParamSchema();
+    const noHeightContract = validProposeOutput();
+    noHeightContract.contracts = [
+      { metric: 'successRate', spotId: 'long-gap', op: '>=', value: 0.8 },
+    ];
+    const result = validateProposeOutput(
+      noHeightContract,
+      paramSchema,
+      'the jump feels too floaty, keep the same height',
+    );
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toMatch(/jump height/i);
+    }
   });
 });

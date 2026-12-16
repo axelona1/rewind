@@ -1,0 +1,87 @@
+{
+  "id": "late-jump",
+  "title": "Late jump",
+  "description": "Died at late-gap after pressing jump 2 frames after leaving the ledge.",
+  "request": "late jumps feel unfair, don't change jump height",
+  "spotId": "late-gap",
+  "run": {
+    "id": "preset-late-jump",
+    "levelId": "first-light",
+    "params": {
+      "gravityUp": 0.5,
+      "gravityDown": 0.72,
+      "jumpVelocity": 11,
+      "jumpCut": 0.45,
+      "apexHangFrames": 4,
+      "coyoteFrames": 0,
+      "jumpBufferFrames": 0,
+      "airControl": 0.65,
+      "runAccel": 0.45,
+      "runFriction": 0.6,
+      "maxFallSpeed": 12,
+      "dashDistance": 132,
+      "dashFrames": 12
+    },
+    "inputs": [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      6,
+      6,
+      6,
+      6,
+      6,
+      6,
+      6,
+      6,
+      6,
+      6,
+      6,
+      6,
+      6,
+      6,
+      6,
+      6,
+      6,
+      6,
+      6,
+      6,
+      6
+    ],
+    "events": [
+      {
+        "type": "left_ground",
+        "frame": 18,
+        "x": 94.05000000000003
+      },
+      {
+        "type": "jump_pressed",
+        "frame": 20
+      },
+      {
+        "type": "died",
+        "frame": 40,
+        "cause": "fall",
+        "spotId": "late-gap"
+      }
+    ],
+    "result": "died",
+    "deathSpotId": "late-gap"
+  }
+}

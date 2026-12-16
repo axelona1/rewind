@@ -7,6 +7,13 @@ import {
 
 export const SPOT_IDS = ['late-gap', 'long-gap', 'low-ceiling', 'dash-gap'] as const;
 export const PERSONA_IDS = ['novice', 'average', 'expert'] as const;
+export const MAX_REQUEST_TEXT_LENGTH = 500;
+
+const requestTextSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_REQUEST_TEXT_LENGTH, `request must be at most ${MAX_REQUEST_TEXT_LENGTH} characters`);
 
 export const spotIdSchema = z.enum(SPOT_IDS);
 export const personaSchema = z.enum(PERSONA_IDS);
@@ -121,7 +128,7 @@ export const mechanicsParamsSchema = z.object({
 const stringOrStringArraySchema = z.union([z.string(), z.array(z.string())]);
 
 export const diagnoseInputSchema = z.object({
-  request: z.string().trim().min(1),
+  request: requestTextSchema,
   spotId: spotIdSchema,
   cause: z.string().trim().min(1),
   measuredFacts: stringOrStringArraySchema,
@@ -135,7 +142,7 @@ export const diagnoseInputSchema = z.object({
 export type DiagnoseInput = z.infer<typeof diagnoseInputSchema>;
 
 export const proposeInputSchema = z.object({
-  request: z.string().trim().min(1),
+  request: requestTextSchema,
   diagnosis: z.string().trim().min(1),
   params: mechanicsParamsSchema,
   paramSchema: paramSchemaInputSchema,
@@ -151,7 +158,7 @@ const previousPatchSchema = z.object({
 });
 
 export const refineInputSchema = z.object({
-  request: z.string().trim().min(1),
+  request: requestTextSchema,
   previousPatches: z.array(previousPatchSchema).min(1),
   results: z.union([z.array(z.unknown()).min(1), z.record(z.string(), z.unknown())]),
   round: z.number().int().min(1),
@@ -264,6 +271,8 @@ export function detectRequestConstraints(request: string): RequestConstraints {
     /(?:don'?t|do not|without|never|keep|preserve|no)\b[^.!?\n]{0,50}\b(?:jump\s*height|height\s+of\s+(?:the\s+)?jump)/i.test(
       request,
     ) ||
+    /(?:keep|preserve|maintain)\b[^.!?\n]{0,50}\bheight\b/i.test(request) ||
+    /\bsame\s+(?:jump\s+)?height\b/i.test(request) ||
     /(?:jump\s*height)[^.!?\n]{0,30}\b(?:unchanged|the\s+same|stay|remain)\b/i.test(request) ||
     /(?:sin|no)\s+(?:cambiar|aumentar|modificar|tocar|subir)[^.!?\n]{0,50}\b(?:altura|salto)/i.test(
       request,

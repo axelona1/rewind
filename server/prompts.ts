@@ -16,8 +16,8 @@ Return ONLY a JSON object with this exact shape (no markdown, no prose):
 
 Rules:
 - Base the diagnosis strictly on the supplied measuredFacts, eventSummary, spotId, cause and params. Never invent measurements.
-- diagnosis is a concise explanation in designer language of what happened and why it felt wrong.
-- feelTerms are short labels such as "floaty", "late jump", "unfair", "heavy".
+- diagnosis is a concise explanation in designer language (at most 35 words) of what happened and why it felt wrong.
+- feelTerms are 2 to 4 short labels such as "floaty", "late jump", "unfair", "heavy".
 - Return JSON only.`;
 
 const PATCH_RULES = `Return ONLY a JSON object with this exact shape (no markdown, no prose):
@@ -46,7 +46,11 @@ Rules:
 - contracts must contain at least one contract.
 - Contract metrics are limited to maxJumpHeight, successRate, timingWindow, timeToLand. Ops are limited to >=, <=, within, maxDrop.
 - successRate values are fractions from 0 to 1 (for example 0.8, not 80). maxDrop values are fractions from 0 to 1. "within" requires a tolerance >= 0. timingWindow is in frames, maxJumpHeight is in pixels, timeToLand is in frames.
-- Translate every plain-language constraint in the user's request into a contract. For example, "don't change jump height" requires a maxJumpHeight contract (prefer op "within" with a small tolerance around the baseline/default max jump height). Do not drop constraints.
+- Translate every plain-language constraint in the user's request into a contract. For example, "don't change jump height" or "keep the same height" requires a maxJumpHeight contract (prefer op "within" with a small tolerance around the baseline/default max jump height). Do not drop constraints.
+- When the request names a success-rate band (for example "60-70% success for average players"), include both a successRate >= lower-bound and a successRate <= upper-bound contract for the death spot and that persona.
+- Only add contracts that are implied by the request or protect existing behavior. Do not add timingWindow or timeToLand contracts unless the request explicitly mentions a timing window or landing time; protect existing behavior with maxJumpHeight and successRate contracts instead. Do not invent strict ceilings that conflict with crossing the death spot. For "floaty" requests, express the feel through parameter changes (for example gravityDown, apexHangFrames, jumpCut) while protecting maxJumpHeight and a successRate the death spot can still reach.
+- Every contract must be realistically achievable by at least one of your 3 patches, and the death spot must still be crossable. Use baselineMetrics to calibrate successRate bounds instead of guessing impossible targets.
+- Keep patch names to 2-4 words, each rationale to at most 15 words, and patchNotes to at most 30 words so responses stay fast.
 - Use the diagnosis, baselineMetrics, params and paramSchema to make targeted fixes that address the request without breaking other spots or personas.
 - Prefer the smallest change that satisfies the request: change as few parameters as possible and move each parameter as little as possible from its current value. REWIND ranks passing patches by change size, so oversized patches lose to minimal ones that also pass.
 - Avoid extreme values near a parameter's min or max unless the request explicitly requires it. Making the game trivially easy is not a good fix.

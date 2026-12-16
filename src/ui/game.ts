@@ -46,6 +46,7 @@ export interface SplitReplayRequest {
 export interface GameHandle {
   restart(): void;
   replayLast(): void;
+  loadPresetRun(run: Run): void;
   scrubTo(frame: number): void;
   setGhostTrails(metrics: GhostMetrics | null): void;
   setParams(params: MechanicsParams): void;
@@ -471,6 +472,25 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     startReplay(latest);
   }
 
+  function loadPresetRun(run: Run): void {
+    held.clear();
+    mode = 'play';
+    split = null;
+    replayRun = null;
+    replayFrame = 0;
+    deathReview = null;
+    scrubFrame = 0;
+    trailPoints = [];
+    ghostTrails = [];
+    runSaved = true;
+    state = createInitialState(LEVEL);
+    accumulator = 0;
+    store.add(run);
+    options.onRunsChanged?.(store.list());
+    beginDeathReview(run);
+    publish();
+  }
+
   function scrubTo(frame: number): void {
     if (!deathReview || mode !== 'play' || !Number.isFinite(frame)) {
       return;
@@ -710,6 +730,7 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
   return {
     restart,
     replayLast,
+    loadPresetRun,
     scrubTo,
     setGhostTrails,
     setParams,

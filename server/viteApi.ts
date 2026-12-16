@@ -1,13 +1,29 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { bodyTooLargeResponse, MAX_BODY_BYTES } from './http';
 
 export type ApiHandler = (request: Request) => Promise<Response> | Response;
 
-async function readRequestBody(req: IncomingMessage): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer));
+async function readRequestBody(
+  req: IncomingMessage,
+): Promise<{ ok: true; buffer: Buffer } | { ok: false }> {
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    req.resume();
+    return { ok: false };
   }
-  return Buffer.concat(chunks);
+
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer);
+    total += buffer.byteLength;
+    if (total > MAX_BODY_BYTES) {
+      req.resume();
+      return { ok: false };
+    }
+    chunks.push(buffer);
+  }
+  return { ok: true, buffer: Buffer.concat(chunks) };
 }
 
 /**
@@ -49,8 +65,15 @@ export function createApiMiddleware(routes: Record<string, ApiHandler>) {
 
       let body: BodyInit | undefined;
       if (method !== 'GET' && method !== 'HEAD') {
-        const buffer = await readRequestBody(req);
-        body = new Uint8Array(buffer);
+        const result = await readRequestBody(req);
+        if (!result.ok) {
+          const tooLarge = bodyTooLargeResponse();
+          res.statusCode = tooLarge.status;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify(await tooLarge.json()));
+          return;
+        }
+        body = new Uint8Array(result.buffer);
       }
 
       const request = new Request(url.toString(), { method, headers, body });

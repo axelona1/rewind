@@ -1,6 +1,7 @@
 import { getFireworksApiKey, requestNexusJson } from './fireworks';
 import {
   errorResponse,
+  guardAiRequest,
   invalidInputResponse,
   methodNotAllowed,
   readJsonBody,
@@ -13,6 +14,11 @@ export function createDiagnoseHandler(deps: HandlerDeps = {}) {
   return async function POST(request: Request): Promise<Response> {
     if (request.method !== 'POST') {
       return methodNotAllowed('POST');
+    }
+
+    const blocked = guardAiRequest(request, deps);
+    if (blocked) {
+      return blocked;
     }
 
     const startedAt = Date.now();
