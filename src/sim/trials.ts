@@ -64,12 +64,12 @@ function getSpot(spotId: SpotId) {
   return spot;
 }
 
-function makeFloorStart(x: number): SimState {
+function makeFloorStart(x: number, floorTop: number = FLOOR_TOP): SimState {
   const initial = createInitialState(LEVEL);
   return {
     ...initial,
     x,
-    y: FLOOR_TOP - PLAYER_HEIGHT,
+    y: floorTop - PLAYER_HEIGHT,
     vx: 0,
     vy: 0,
     grounded: true,
@@ -100,9 +100,10 @@ const TRIAL_DEFS: Record<SpotId, TrialDefinition> = {
     spotId: 'low-ceiling',
     action: 'jump',
     exitX: getSpot('low-ceiling').trigger.x + getSpot('low-ceiling').trigger.width,
-    settleAfterExit: false,
-    startState: () => makeFloorStart(480),
-    referencePredicate: (state) => state.x >= getSpot('low-ceiling').trigger.x,
+    settleAfterExit: true,
+    // Start on the raised pillar (col 15, top y=330); jump when leaving its ledge.
+    startState: () => makeFloorStart(450, FLOOR_TOP - TILE_SIZE * 2),
+    referencePredicate: (state) => !state.grounded,
     referenceDelayFrames: 0,
   },
   'dash-gap': {
@@ -110,7 +111,7 @@ const TRIAL_DEFS: Record<SpotId, TrialDefinition> = {
     action: 'dash',
     exitX: getSpot('dash-gap').trigger.x + getSpot('dash-gap').trigger.width,
     settleAfterExit: true,
-    startState: () => makeFloorStart(600),
+    startState: () => makeFloorStart(662),
     referencePredicate: (state) => !state.grounded,
     referenceDelayFrames: DASH_REFERENCE_DELAY_FRAMES,
   },

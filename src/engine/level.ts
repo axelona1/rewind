@@ -33,24 +33,24 @@ const COLUMNS = 32;
 const ROWS = 18;
 
 const TILES: readonly string[] = [
-  '................................',
-  '................................',
-  '................................',
-  '................................',
-  '................................',
-  '................................',
-  '................................',
-  '................................',
-  '..................############..',
-  '..................############..',
-  '..................############..',
-  '.......................#######..',
-  '................................',
-  '###...#################.........',
-  '###...#################.........',
-  '###...#################.........',
-  '###...#################.......##',
-  '###...#################.......##',
+  '................#######.........',
+  '................#######.........',
+  '................#######.........',
+  '................#######.........',
+  '................#######.........',
+  '................#######.........',
+  '................#######.........',
+  '......................#.........',
+  '......................#.........',
+  '......................#.........',
+  '......................#.........',
+  '...............#.......#######..',
+  '...............#................',
+  '###...####.....#.....##.........',
+  '###...####.....#.....##.........',
+  '###...####.....#.....##.........',
+  '###...####.....#.....##.......##',
+  '###...####.....#.....##.......##',
 ];
 
 const SPOTS: readonly LevelSpot[] = [
@@ -62,12 +62,12 @@ const SPOTS: readonly LevelSpot[] = [
   {
     id: 'long-gap',
     label: 'Long gap',
-    trigger: { x: 270, y: 330, width: 120, height: 290 },
+    trigger: { x: 300, y: 330, width: 150, height: 290 },
   },
   {
     id: 'low-ceiling',
     label: 'Low ceiling',
-    trigger: { x: 540, y: 240, width: 150, height: 180 },
+    trigger: { x: 480, y: 210, width: 150, height: 410 },
   },
   {
     id: 'dash-gap',
@@ -80,13 +80,19 @@ const SPOTS: readonly LevelSpot[] = [
  * Single-screen level: 32 x 18 tiles of 30 px = 960 x 540.
  *
  * Route, left to right:
- *   start (cols 0-2) -> late-gap (3-5) -> landing (6-8) -> long-gap (9-12)
- *   -> floor + low-ceiling corridor (13-22) -> dash-gap (23-29) -> goal (30-31).
+ *   start (cols 0-2) -> late-gap (3-5, 90 px pit) -> runway (6-9)
+ *   -> long-gap (10-14, 150 px pit, lands on the 60 px raised pillar at col 15)
+ *   -> low-ceiling gap (16-20, 150 px pit under a ceiling at y=210)
+ *   -> landing + dash approach (21-22) -> dash-gap (23-29) -> goal (30-31).
  *
- * Default params: the late gap cannot be jumped once you walk off the ledge
- * (coyoteFrames defaults to 0). The dash gap is 210 px wide (192 px to the
- * first landing overlap) under a 1-tile ceiling and needs almost the whole
- * 132 px dash.
+ * Default params:
+ * - late-gap: pressing jump after walking off the ledge fails (coyote 0).
+ * - long-gap: needs an almost full-height jump in a 7-frame window; landing
+ *   is on the raised pillar at col 15 (top y=330).
+ * - low-ceiling: the ceiling cuts the arc so only a late full jump lands on
+ *   col 21; jumpVelocity ~10% higher hits the ceiling earlier and falls short.
+ * - dash-gap: 210 px wide under a 1-tile ceiling, needs almost the whole
+ *   132 px dash.
  */
 export const LEVEL: Level = {
   id: 'first-light',

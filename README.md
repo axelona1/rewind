@@ -54,6 +54,8 @@ api/        Vercel Functions entrypoints (re-export from server/)
 - All 13 tunables live in `MECHANICS_PARAMS` with defaults, min/max ranges and units; `coyoteFrames` and `jumpBufferFrames` default to `0`.
 - The level is a 32×18 tile grid (30 px tiles) with a start, a goal and four trigger zones: `late-gap`, `long-gap`, `low-ceiling`, `dash-gap`.
 - `late-gap`: with defaults, pressing jump 1–3 frames after walking off the ledge fails; `coyoteFrames: 4` makes those late jumps succeed.
+- `long-gap`: a 150 px pit (cols 10–14) landing on a raised 60 px pillar; needs an almost full-height, well-timed jump (7-frame window).
+- `low-ceiling`: a 150 px pit under a ceiling at y=210 that cuts the jump arc; the default jump passes only with a late full jump, while `jumpVelocity` about 10% higher hits the ceiling earlier and falls short.
 - `dash-gap`: a 210 px pit under a 1-tile ceiling. A full default dash covers 132 px; the gap needs almost all of it. Cutting the dash to 122 px or raising `gravityDown` to `0.92` makes it uncrossable even with frame-perfect jump variants.
 - The render loop uses `requestAnimationFrame` only to paint; the simulation advances in whole fixed steps from an accumulator.
 
@@ -76,7 +78,7 @@ api/        Vercel Functions entrypoints (re-export from server/)
 ### Ghost simulation and metrics
 
 - `src/sim/trials.ts` defines one scripted trial per problem spot: start just before the spot, run right, and press jump (`late-gap`, `long-gap`, `low-ceiling`) or dash (`dash-gap`) at a frame offset from the spot's reference frame. Success means crossing the spot exit alive.
-- `timingWindow(spotId, params)` sweeps offsets `-12..+12` and returns the successful offsets plus the width of the widest contiguous range. With defaults: `late-gap` `-12..0` (13 frames), `dash-gap` `-3..+3` (7 frames), `coyoteFrames: 4` widens `late-gap` to `-12..+4` (17 frames). In the current level, `long-gap` and `low-ceiling` sit on solid floor, so their trials pass every offset (25 frames); they still report jump height and landing time.
+- `timingWindow(spotId, params)` sweeps offsets `-12..+12` and returns the successful offsets plus the width of the widest contiguous range. With defaults: `late-gap` `-12..0` (13 frames), `long-gap` `-6..0` (7 frames), `low-ceiling` `-1..0` (2 frames), `dash-gap` `-3..+3` (7 frames). `coyoteFrames: 4` widens `late-gap` to `-12..+4` (17 frames). `low-ceiling` fails every offset with `jumpVelocity: 12.1` (~10% higher), which is the regression guard for "don't change jump height".
 - `src/sim/personas.ts` is the single persona config: novice N(+2, 4) with 25% early jump releases, average N(+1, 2), expert N(0, 0.7). All sampling uses the seeded `mulberry32` PRNG — no `Math.random`.
 - `runGhosts(spotId, params, persona, n, seed)` returns `successRate`, `timingWindow`, `maxJumpHeight`, `timeToLand`, `deaths` by spot, and the `ghosts` list with trails. Same seed always gives identical metrics.
 - `ghostsFromRun(run, params, persona, n, seed)` shifts jump press/release frames of a recorded Run by persona offsets and replays it headless (used later for regression and before/after comparisons).

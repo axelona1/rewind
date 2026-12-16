@@ -45,25 +45,34 @@ function recordLateGapDeath(pressAfterLeaving: number, id = 'late-death'): Run {
 function recordGoalRun(id = 'goal-run'): Run {
   const recorder = createRunRecorder(LEVEL, DEFAULT_MECHANICS_PARAMS, id);
   let jumpHold = 0;
-  let nextJump: 'late' | 'long' | 'done' = 'late';
+  let nextJump: 'late' | 'long' | 'low' | 'dash' | 'done' = 'late';
   let dashed = false;
 
-  for (let frame = 0; frame < 400; frame += 1) {
+  for (let frame = 0; frame < 600; frame += 1) {
     const state = recorder.state;
     let input: number = INPUT.RIGHT;
 
     if (nextJump === 'late' && state.grounded && state.x >= 72 && state.x < 90) {
       nextJump = 'long';
-      jumpHold = 24;
+      jumpHold = 30;
     } else if (
       nextJump === 'long' &&
       state.grounded &&
-      state.x >= 246 &&
-      state.x < 270 &&
-      state.y === 390 - PLAYER_HEIGHT
+      state.x >= 280 &&
+      state.x < 300 &&
+      state.y === 360
     ) {
-      nextJump = 'done';
-      jumpHold = 28;
+      nextJump = 'low';
+      jumpHold = 30;
+    } else if (
+      nextJump === 'low' &&
+      state.grounded &&
+      state.x >= 475 &&
+      state.x < 480 &&
+      state.y === 300
+    ) {
+      nextJump = 'dash';
+      jumpHold = 30;
     }
 
     if (jumpHold > 0) {
@@ -71,7 +80,7 @@ function recordGoalRun(id = 'goal-run'): Run {
       jumpHold -= 1;
     }
 
-    if (!dashed && !state.grounded && state.x >= 725 && state.x < 735) {
+    if (nextJump === 'dash' && !dashed && !state.grounded && state.x >= 720 && state.x < 760) {
       input |= INPUT.DASH;
       dashed = true;
     }

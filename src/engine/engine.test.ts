@@ -73,16 +73,16 @@ function canCrossDashGap(
 ): boolean {
   const params = withParams(overrides);
   const allowDash = options.allowDash ?? true;
-  const jumpFrames = [-1, ...Array.from({ length: 56 }, (_, i) => i)];
-  const jumpHolds = [1, 4];
-  const dashDelays = allowDash ? Array.from({ length: 31 }, (_, i) => 25 + i) : [-1];
+  const jumpFrames = [-1, ...Array.from({ length: 40 }, (_, i) => i)];
+  const jumpHolds = [1, 4, 30];
+  const dashDelays = allowDash ? Array.from({ length: 51 }, (_, i) => i) : [-1];
 
   for (const jumpFrame of jumpFrames) {
     for (const jumpHold of jumpHolds) {
       for (const dashDelay of dashDelays) {
         let state: SimState = {
           ...createInitialState(LEVEL),
-          x: 600,
+          x: 662,
           y: 390 - PLAYER_HEIGHT,
           grounded: true,
         };
@@ -114,24 +114,33 @@ function canCrossDashGap(
 function runScriptedPlaythrough(): SimState {
   let state = createInitialState(LEVEL);
   let jumpHold = 0;
-  let nextJump: 'late' | 'long' | 'done' = 'late';
+  let nextJump: 'late' | 'long' | 'low' | 'dash' | 'done' = 'late';
   let dashed = false;
 
-  for (let frame = 0; frame < 400; frame += 1) {
+  for (let frame = 0; frame < 600; frame += 1) {
     let input: number = INPUT.RIGHT;
 
     if (nextJump === 'late' && state.grounded && state.x >= 72 && state.x < 90) {
       nextJump = 'long';
-      jumpHold = 24;
+      jumpHold = 30;
     } else if (
       nextJump === 'long' &&
       state.grounded &&
-      state.x >= 246 &&
-      state.x < 270 &&
-      state.y === 390 - PLAYER_HEIGHT
+      state.y === 360 &&
+      state.x >= 280 &&
+      state.x < 300
     ) {
-      nextJump = 'done';
-      jumpHold = 28;
+      nextJump = 'low';
+      jumpHold = 30;
+    } else if (
+      nextJump === 'low' &&
+      state.grounded &&
+      state.y === 300 &&
+      state.x >= 475 &&
+      state.x < 480
+    ) {
+      nextJump = 'dash';
+      jumpHold = 30;
     }
 
     if (jumpHold > 0) {
@@ -139,7 +148,7 @@ function runScriptedPlaythrough(): SimState {
       jumpHold -= 1;
     }
 
-    if (!dashed && !state.grounded && state.x >= 725 && state.x < 735) {
+    if (nextJump === 'dash' && !dashed && !state.grounded && state.x >= 720 && state.x < 760) {
       input |= INPUT.DASH;
       dashed = true;
     }
