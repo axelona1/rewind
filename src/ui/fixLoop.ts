@@ -37,7 +37,7 @@ import { measureLedgeJump, type LedgeJumpBracket } from './timeline';
 export const FIX_LOOP_GHOST_COUNT = 300;
 export const FIX_LOOP_SEED = 20261216;
 export const FIX_LOOP_MAX_ROUNDS = 3;
-export const FIX_LOOP_BUDGET_MS = 30_000;
+export const FIX_LOOP_BUDGET_MS = 40_000;
 export const FIX_LOOP_CALL_TIMEOUT_MS = 20_000;
 /** After round 2, only start a third refine call if the loop is still fast. */
 export const FIX_LOOP_ROUND3_SOFT_LIMIT_MS = 8_000;
@@ -385,6 +385,9 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
               : {}),
           });
         }
+        if (response.status === 504 || /timed out/i.test(message)) {
+          throw new TimeoutError(message);
+        }
         throw new Error(message);
       }
 
@@ -425,7 +428,7 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
             latencyMs: performance.now() - started,
           });
         }
-        throw new TimeoutError('Nexus took more than 20 seconds.');
+        throw new TimeoutError('Nexus timed out after 20 seconds.');
       }
       if (!traceAdded) {
         options.panel.addRouterTrace({
@@ -528,15 +531,47 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
       endpoint: string,
       body: unknown,
     ): Promise<T> => {
-      aiStartedAt = performance.now();
-      try {
-        return await postNexus<T>(step, endpoint, body, deadline, token, loopId);
-      } finally {
-        if (aiStartedAt !== null) {
-          aiMs += performance.now() - aiStartedAt;
-          aiStartedAt = null;
+      const attempt = async (shortPrompt: boolean): Promise<T> => {
+        aiStartedAt = performance.now();
+        try {
+          const payload =
+            shortPrompt && typeof body === 'object' && body !== null
+              ? { ...(body as Record<string, unknown>), shortPrompt: true }
+              : body;
+          return await postNexus<T>(
+            shortPrompt ? `${step} (short retry)` : step,
+            endpoint,
+            payload,
+            deadline,
+            token,
+            loopId,
+          );
+        } finally {
+          if (aiStartedAt !== null) {
+            aiMs += performance.now() - aiStartedAt;
+            aiStartedAt = null;
+          }
+          updateCounter();
         }
-        updateCounter();
+      };
+
+      try {
+        return await attempt(false);
+      } catch (error) {
+        const retryable =
+          error instanceof TimeoutError ||
+          (error instanceof Error && /truncated|did not contain text content|empty response/i.test(error.message));
+        if (
+          retryable &&
+          token === runToken &&
+          deadline - performance.now() > 1_000
+        ) {
+          options.panel.setFixProgress(
+            `Nexus timed out on ${step} — retrying once with a shorter prompt…`,
+          );
+          return await attempt(true);
+        }
+        throw error;
       }
     };
 
@@ -912,6 +947,7 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
           results: roundEvaluations.map((evaluation, index) => toRefineResult(evaluation, index)),
           round: nextRound,
           paramSchema: paramSchemaForNexus(),
+          baselineMetrics: buildBaselineMetrics(baselineCache, deathSpotId),
         });
         checkAlive();
         round = nextRound;
@@ -947,7 +983,7 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
 
       const isTimeout =
         error instanceof TimeoutError ||
-        (error instanceof Error && /timed out|20 s|30 s|time budget/i.test(error.message));
+        (error instanceof Error && /timed out|20 s|30 s|40 s|time budget/i.test(error.message));
       const isAccessDenied = error instanceof AccessDeniedError;
 
       let message: string;
@@ -957,7 +993,7 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         options.onAccessDenied?.();
       } else if (isTimeout) {
         message =
-          'Nexus took more than 20 seconds or the loop timed out. No live result was shown — press Retry.';
+          'Nexus timed out (20 s per call, even after one short-prompt retry) or the loop timed out. No live result was shown — press Retry.';
       } else {
         const detail = (error instanceof Error ? error.message : String(error)).replace(/\.+$/, '');
         message = `Nexus failed: ${detail}. No live result was shown — press Retry.`;

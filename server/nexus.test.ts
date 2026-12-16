@@ -54,6 +54,7 @@ function validProposeOutput(): ProposeOutput {
     ],
     contracts: [
       { metric: 'maxJumpHeight', op: 'within', value: 119.5, tolerance: 2 },
+      { metric: 'timingWindow', spotId: 'late-gap', op: '>=', value: 14 },
       { metric: 'successRate', spotId: 'late-gap', persona: 'average', op: '>=', value: 0.8 },
       { metric: 'successRate', spotId: 'dash-gap', op: 'maxDrop', value: 0.05 },
     ],
@@ -263,6 +264,7 @@ describe('zod schemas and output validation', () => {
 
     const missingHeightContract = validProposeOutput();
     missingHeightContract.contracts = [
+      { metric: 'timingWindow', spotId: 'late-gap', op: '>=', value: 14 },
       { metric: 'successRate', spotId: 'late-gap', op: '>=', value: 0.8 },
     ];
     const constraintResult = validateProposeOutput(
@@ -282,6 +284,124 @@ describe('zod schemas and output validation', () => {
       'late jumps feel unfair',
     );
     expect(noConstraint.success).toBe(true);
+  });
+
+  it('enforces the feel dictionary contracts for floaty, heavy, late jumps and hard-but-fair', () => {
+    const paramSchema = canonicalParamSchema();
+
+    // Floaty: needs timeToLand <= 90% of baseline (and within ±2 px when keeping height).
+    const floatyRequest = 'the jump feels too floaty, keep the same height';
+    const floatyBaseline = {
+      maxJumpHeight: 119.5,
+      timeToLand: 59,
+      timingWindow: { width: 13 },
+    };
+    const floaty = validProposeOutput();
+    floaty.contracts = [
+      { metric: 'maxJumpHeight', op: 'within', value: 119.5, tolerance: 2 },
+      { metric: 'timeToLand', spotId: 'long-gap', op: '<=', value: 53.1 },
+    ];
+    expect(validateProposeOutput(floaty, paramSchema, floatyRequest, floatyBaseline).success).toBe(
+      true,
+    );
+
+    const floatyMissingAirtime = validProposeOutput();
+    floatyMissingAirtime.contracts = [
+      { metric: 'maxJumpHeight', op: 'within', value: 119.5, tolerance: 2 },
+      { metric: 'successRate', spotId: 'long-gap', op: '>=', value: 0.5 },
+    ];
+    const noAirtime = validateProposeOutput(
+      floatyMissingAirtime,
+      paramSchema,
+      floatyRequest,
+      floatyBaseline,
+    );
+    expect(noAirtime.success).toBe(false);
+    if (!noAirtime.success) {
+      expect(noAirtime.error).toMatch(/timeToLand/i);
+    }
+
+    const floatyTinyDrop = validProposeOutput();
+    floatyTinyDrop.contracts = [
+      { metric: 'maxJumpHeight', op: 'within', value: 119.5, tolerance: 2 },
+      { metric: 'timeToLand', spotId: 'long-gap', op: '<=', value: 55 },
+    ];
+    expect(
+      validateProposeOutput(floatyTinyDrop, paramSchema, floatyRequest, floatyBaseline).success,
+    ).toBe(false);
+
+    const floatyLooseHeight = validProposeOutput();
+    floatyLooseHeight.contracts = [
+      { metric: 'maxJumpHeight', op: 'within', value: 119.5, tolerance: 5 },
+      { metric: 'timeToLand', spotId: 'long-gap', op: '<=', value: 53.1 },
+    ];
+    const looseHeight = validateProposeOutput(
+      floatyLooseHeight,
+      paramSchema,
+      floatyRequest,
+      floatyBaseline,
+    );
+    expect(looseHeight.success).toBe(false);
+    if (!looseHeight.success) {
+      expect(looseHeight.error).toMatch(/±2 px|2 px/i);
+    }
+
+    // Heavy: timeToLand must increase above baseline.
+    const heavy = validProposeOutput();
+    heavy.contracts = [{ metric: 'timeToLand', spotId: 'long-gap', op: '>=', value: 60 }];
+    expect(validateProposeOutput(heavy, paramSchema, 'the jump feels heavy', floatyBaseline).success).toBe(
+      true,
+    );
+    const heavySame = validProposeOutput();
+    heavySame.contracts = [{ metric: 'timeToLand', spotId: 'long-gap', op: '>=', value: 59 }];
+    expect(validateProposeOutput(heavySame, paramSchema, 'the jump feels heavy', floatyBaseline).success).toBe(
+      false,
+    );
+
+    // Late jumps: timingWindow must grow above baseline width.
+    const lateMissing = validProposeOutput();
+    lateMissing.contracts = [
+      { metric: 'maxJumpHeight', op: 'within', value: 119.5, tolerance: 2 },
+      { metric: 'successRate', spotId: 'late-gap', op: '>=', value: 0.8 },
+    ];
+    const lateResult = validateProposeOutput(
+      lateMissing,
+      paramSchema,
+      LOCK_HEIGHT_REQUEST,
+      floatyBaseline,
+    );
+    expect(lateResult.success).toBe(false);
+    if (!lateResult.success) {
+      expect(lateResult.error).toMatch(/timingWindow/i);
+    }
+    const lateNoGrowth = validProposeOutput();
+    lateNoGrowth.contracts = [
+      { metric: 'maxJumpHeight', op: 'within', value: 119.5, tolerance: 2 },
+      { metric: 'timingWindow', spotId: 'late-gap', op: '>=', value: 13 },
+    ];
+    expect(
+      validateProposeOutput(lateNoGrowth, paramSchema, LOCK_HEIGHT_REQUEST, floatyBaseline).success,
+    ).toBe(false);
+
+    // Hard but fair: successRate band for the named persona, matching the requested band.
+    const hardRequest = 'make this gap hard but fair: 60-70% success for average players';
+    const hard = validProposeOutput();
+    hard.contracts = [
+      { metric: 'successRate', spotId: 'dash-gap', persona: 'average', op: '>=', value: 0.6 },
+      { metric: 'successRate', spotId: 'dash-gap', persona: 'average', op: '<=', value: 0.7 },
+    ];
+    expect(validateProposeOutput(hard, paramSchema, hardRequest).success).toBe(true);
+    const hardMissingUpper = validProposeOutput();
+    hardMissingUpper.contracts = [
+      { metric: 'successRate', spotId: 'dash-gap', persona: 'average', op: '>=', value: 0.6 },
+    ];
+    expect(validateProposeOutput(hardMissingUpper, paramSchema, hardRequest).success).toBe(false);
+    const hardWrongPersona = validProposeOutput();
+    hardWrongPersona.contracts = [
+      { metric: 'successRate', spotId: 'dash-gap', persona: 'novice', op: '>=', value: 0.6 },
+      { metric: 'successRate', spotId: 'dash-gap', persona: 'novice', op: '<=', value: 0.7 },
+    ];
+    expect(validateProposeOutput(hardWrongPersona, paramSchema, hardRequest).success).toBe(false);
   });
 });
 
@@ -341,6 +461,7 @@ describe('Nexus handlers with mocked fetch (no network)', () => {
     expect(calls[0].url).toBe(FIREWORKS_ENDPOINT);
     expect(calls[0].body.model).toBe(NEXUS_MODEL);
     expect(calls[0].body.response_format).toEqual({ type: 'json_object' });
+    expect(calls[0].body.max_tokens).toBeLessThanOrEqual(6144);
     expect(calls[0].auth).toBe('Bearer test-key');
   });
 

@@ -53,7 +53,13 @@ export function createRefineHandler(deps: HandlerDeps = {}) {
       const result = await requestNexusJson({
         apiKey,
         messages: buildRefineMessages(parsed.data, paramSchema),
-        validate: (value) => validateProposeOutput(value, paramSchema, parsed.data.request),
+        validate: (value) =>
+          validateProposeOutput(
+            value,
+            paramSchema,
+            parsed.data.request,
+            parsed.data.baselineMetrics,
+          ),
         fetchImpl: deps.fetchImpl,
         timeoutMs: deps.timeoutMs,
         startedAt,

@@ -1,4 +1,4 @@
-import type { Level, MechanicsParams, Run } from '../engine';
+import { MECHANICS_PARAMS, type Level, type MechanicsParams, type Run } from '../engine';
 import { formatNumber } from '../sim/evaluate';
 import { ACCESS_MESSAGE, getAccessCode } from './accessCode';
 import { createButton } from './buttons';
@@ -466,9 +466,20 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     return size.toFixed(3);
   }
 
+  function formatTunedValue(param: string, value: number): string {
+    const spec = MECHANICS_PARAMS[param as keyof typeof MECHANICS_PARAMS] as
+      | { integer?: boolean }
+      | undefined;
+    if (spec?.integer) {
+      return formatNumber(value);
+    }
+    return value.toFixed(1);
+  }
+
   function formatTuneSummary(tune: TuneSearchResult): string {
     const steps = `${tune.steps} step${tune.steps === 1 ? '' : 's'}`;
-    return `Nexus chose the knob: ${tune.param} (${tune.direction}) · simulator found ${formatNumber(
+    return `Nexus chose the knob: ${tune.param} (${tune.direction}) · simulator found ${formatTunedValue(
+      tune.param,
       tune.value,
     )} after ${steps}`;
   }
@@ -698,7 +709,10 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
       oldCell.textContent = formatNumber(oldValue);
       const newCell = document.createElement('td');
       newCell.className = 'fix-diff__new';
-      newCell.textContent = formatNumber(newValue);
+      newCell.textContent =
+        outcome.tune && key === outcome.tune.param
+          ? formatTunedValue(key, newValue)
+          : formatNumber(newValue);
 
       row.append(nameCell, oldCell, newCell);
       tbody.append(row);

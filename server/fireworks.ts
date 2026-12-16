@@ -3,6 +3,7 @@ import type { ValidationResult } from './schemas';
 export const FIREWORKS_ENDPOINT = 'https://api.fireworks.ai/inference/v1/chat/completions';
 export const NEXUS_MODEL = 'auto';
 export const NEXUS_TIMEOUT_MS = 20_000;
+export const NEXUS_MAX_TOKENS = 6144;
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -156,7 +157,8 @@ function extractMessageContent(json: unknown): string {
   if (!Array.isArray(choices) || choices.length === 0 || !isRecord(choices[0])) {
     throw new NexusError('Nexus response did not contain any choices.', 502);
   }
-  const message = choices[0].message;
+  const choice = choices[0];
+  const message = choice.message;
   if (!isRecord(message)) {
     throw new NexusError('Nexus response did not contain a message.', 502);
   }
@@ -173,6 +175,9 @@ function extractMessageContent(json: unknown): string {
         return isRecord(part) && typeof part.text === 'string' ? part.text : '';
       })
       .join('');
+  }
+  if (choice.finish_reason === 'length') {
+    throw new NexusError('Nexus output was truncated by max_tokens.', 502);
   }
   throw new NexusError('Nexus response did not contain text content.', 502);
 }
@@ -218,6 +223,7 @@ async function fetchOnce(
   const body: Record<string, unknown> = {
     model: NEXUS_MODEL,
     messages,
+    max_tokens: NEXUS_MAX_TOKENS,
   };
   if (useResponseFormat) {
     body.response_format = { type: 'json_object' };

@@ -28,6 +28,21 @@ describe('tune target and bisection', () => {
     });
   });
 
+  it('targets the band the baseline misses instead of an already-satisfied protective floor', () => {
+    const contracts: FixContract[] = [
+      { metric: 'successRate', spotId: 'long-gap', persona: 'average', op: '>=', value: 0.25 },
+      { metric: 'timeToLand', spotId: 'long-gap', op: '<=', value: 63.236 },
+      { metric: 'maxJumpHeight', op: 'within', value: 119.5, tolerance: 2 },
+    ];
+    const target = deriveTuneTarget(contracts, 'long-gap', (metric) => {
+      if (metric === 'successRate') return 0.33;
+      if (metric === 'timeToLand') return 70.26;
+      return 119.5;
+    });
+    expect(target?.metric).toBe('timeToLand');
+    expect(target?.upper).toBeCloseTo(63.236, 3);
+  });
+
   it('bisects an integer parameter to a value inside the band without leaving allowed range', async () => {
     const target: TuneTarget = {
       spotId: 'dash-gap',
@@ -88,6 +103,11 @@ describe('tune target and bisection', () => {
     for (const value of measured) {
       expect(value).toBeGreaterThanOrEqual(40);
       expect(value).toBeLessThanOrEqual(200);
+      expect(Number.isInteger(value * 2)).toBe(true);
+    }
+    const sorted = [...measured].sort((a, b) => a - b);
+    for (let index = 1; index < sorted.length; index += 1) {
+      expect(sorted[index] - sorted[index - 1]).toBeGreaterThanOrEqual(0.5 - 1e-9);
     }
   });
 
@@ -104,8 +124,8 @@ describe('tune target and bisection', () => {
     const patch: FixPatch = {
       name: 'Hard but fair',
       changes: { gravityUp: 0.55 },
-      rationale: 'Shorten the dash so the gap is hard but fair.',
-      tune: { param: 'dashDistance', direction: 'down', min: 100, max: 132 },
+      rationale: 'Lengthen the dash so the gap is hard but fair.',
+      tune: { param: 'dashDistance', direction: 'up', min: 132, max: 200 },
     };
 
     const seenGravityUp: number[] = [];
@@ -129,6 +149,7 @@ describe('tune target and bisection', () => {
     expect(result.steps).toBeLessThanOrEqual(8);
     expect(result.value).toBeGreaterThanOrEqual(40);
     expect(result.value).toBeLessThanOrEqual(200);
+    expect(Number.isInteger(result.value * 2)).toBe(true);
     expect(result.distance).toBeLessThanOrEqual(1e-9);
 
     const finalRate = runGhosts(

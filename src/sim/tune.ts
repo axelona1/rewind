@@ -17,6 +17,8 @@ import type { GhostMetrics } from './types';
 
 export const TUNE_MAX_STEPS = 8;
 export const TUNE_GHOST_COUNT = 300;
+/** Non-integer tune candidates move on a 0.5 grid (never finer). */
+export const TUNE_FLOAT_STEP = 0.5;
 
 export interface TuneTarget {
   spotId: SpotId;
@@ -138,25 +140,38 @@ function targetForMetric(
 
 /**
  * Find the contract band on the death spot that a tune search should hit.
- * Prefers successRate contracts and the persona named in the contract (average by default).
+ * Prefers the objective contract (successRate, timeToLand, timingWindow)
+ * before protective maxJumpHeight contracts; persona defaults to average.
+ * When baseline values are supplied, prefer a band the baseline misses so a
+ * protective floor (already satisfied) does not steal the tune target.
  */
 export function deriveTuneTarget(
   contracts: readonly FixContract[],
   deathSpotId: SpotId,
+  getBaselineMetric?: (metric: ContractMetric, persona: PersonaId) => number | undefined,
 ): TuneTarget | null {
   const metrics: ContractMetric[] = [
     'successRate',
-    'maxJumpHeight',
-    'timingWindow',
     'timeToLand',
+    'timingWindow',
+    'maxJumpHeight',
   ];
+  let fallback: TuneTarget | null = null;
   for (const metric of metrics) {
     const target = targetForMetric(contracts, metric, deathSpotId);
-    if (target) {
+    if (!target) {
+      continue;
+    }
+    if (!getBaselineMetric) {
+      return target;
+    }
+    fallback ??= target;
+    const baselineValue = getBaselineMetric(target.metric, target.persona);
+    if (baselineValue !== undefined && distanceToBand(baselineValue, target) > EPSILON) {
       return target;
     }
   }
-  return null;
+  return fallback;
 }
 
 export function resolveTuneMetric(metrics: GhostMetrics, metric: ContractMetric): number {
@@ -227,47 +242,61 @@ function normalizeTuneBounds(tune: PatchTuneSpec): {
   return { paramKey, spec, lo, hi };
 }
 
-function sameValue(a: number, b: number, integer: boolean): boolean {
-  return integer ? Math.round(a) === Math.round(b) : Math.abs(a - b) <= 1e-7;
-}
-
 /**
  * Bisection over a tuned parameter between min and max (at most 8 metric
- * simulations). Integer parameters only probe integer values, and every
- * candidate is clamped to the engine's allowed range. Stops as soon as a
- * value lands inside the contract band, otherwise returns the closest value.
+ * simulations). Integer parameters probe integer values; non-integer params
+ * move on a 0.5 grid (no finer steps). Every candidate stays inside the
+ * engine's allowed range. Stops as soon as a value lands inside the contract
+ * band, otherwise returns the closest value.
  */
 export async function bisectTuneParam(args: BisectTuneArgs): Promise<TuneSearchResult> {
   const { tune, target } = args;
   const { spec, lo: rawLo, hi: rawHi } = normalizeTuneBounds(tune);
   const integer = spec.integer === true;
+  const step = integer ? 1 : TUNE_FLOAT_STEP;
   const maxSteps = Math.max(
     1,
     Math.min(TUNE_MAX_STEPS, Math.floor(args.maxSteps ?? TUNE_MAX_STEPS)),
   );
-  let lo = rawLo;
-  let hi = rawHi;
   let steps = 0;
 
-  const clampCandidate = (value: number): number => {
-    let next = Math.max(spec.min, Math.min(spec.max, value));
-    if (integer) {
-      next = Math.max(Math.ceil(spec.min), Math.min(Math.floor(spec.max), Math.round(next)));
-    }
-    return next;
-  };
+  // Candidate grid: integer values or multiples of 0.5 inside the tune bounds.
+  let loIdx = Math.ceil((rawLo - EPSILON) / step);
+  let hiIdx = Math.floor((rawHi + EPSILON) / step);
+  let singleFallback: number | null = null;
+  if (loIdx > hiIdx) {
+    // The bounds are narrower than one step: keep a single clamped candidate.
+    const rawMid = (rawLo + rawHi) / 2;
+    const snapped = Math.round(rawMid / step) * step;
+    singleFallback = Math.max(
+      spec.min,
+      Math.min(spec.max, Math.max(rawLo, Math.min(rawHi, snapped))),
+    );
+    loIdx = 0;
+    hiIdx = 0;
+  }
 
-  const evaluated: Array<{ value: number; metric: number; distance: number }> = [];
+  const valueForIndex = (index: number): number =>
+    singleFallback !== null
+      ? singleFallback
+      : Math.max(spec.min, Math.min(spec.max, Number((index * step).toFixed(4))));
 
-  const record = async (rawValue: number) => {
-    const value = clampCandidate(rawValue);
-    const existing = evaluated.find((entry) => sameValue(entry.value, value, integer));
+  const evaluated: Array<{
+    index: number;
+    value: number;
+    metric: number;
+    distance: number;
+  }> = [];
+
+  const record = async (index: number) => {
+    const existing = evaluated.find((entry) => entry.index === index);
     if (existing) {
       return existing;
     }
+    const value = valueForIndex(index);
     const metric = await args.measure(value);
     steps += 1;
-    const entry = { value, metric, distance: distanceToBand(metric, target) };
+    const entry = { index, value, metric, distance: distanceToBand(metric, target) };
     evaluated.push(entry);
     return entry;
   };
@@ -290,7 +319,10 @@ export async function bisectTuneParam(args: BisectTuneArgs): Promise<TuneSearchR
     return best;
   };
 
-  const finish = (entry: { value: number; distance: number }, inside: boolean): TuneSearchResult => ({
+  const finish = (
+    entry: { value: number; distance: number },
+    inside: boolean,
+  ): TuneSearchResult => ({
     param: tune.param,
     direction: tune.direction,
     min: tune.min,
@@ -303,14 +335,14 @@ export async function bisectTuneParam(args: BisectTuneArgs): Promise<TuneSearchR
     distance: entry.distance,
   });
 
-  const midpoint = (a: number, b: number): number => (integer ? Math.floor((a + b) / 2) : (a + b) / 2);
+  const midpoint = (a: number, b: number): number => Math.floor((a + b) / 2);
 
   if (rawLo === rawHi) {
-    const only = await record(rawLo);
+    const only = await record(loIdx);
     return finish(only, isInside(only));
   }
 
-  const first = await record(midpoint(lo, hi));
+  const first = await record(midpoint(loIdx, hiIdx));
   if (isInside(first)) {
     return finish(first, true);
   }
@@ -329,11 +361,11 @@ export async function bisectTuneParam(args: BisectTuneArgs): Promise<TuneSearchR
     const directionUp = tune.direction === 'up';
     increasing = desiredMetricUp === directionUp;
   } else {
-    let probeValue = tune.direction === 'down' ? rawLo : rawHi;
-    if (sameValue(clampCandidate(probeValue), first.value, integer)) {
-      probeValue = tune.direction === 'down' ? rawHi : rawLo;
+    let probeIndex = tune.direction === 'down' ? loIdx : hiIdx;
+    if (probeIndex === first.index) {
+      probeIndex = tune.direction === 'down' ? hiIdx : loIdx;
     }
-    const probe = await record(probeValue);
+    const probe = await record(probeIndex);
     if (isInside(probe)) {
       return finish(probe, true);
     }
@@ -349,7 +381,7 @@ export async function bisectTuneParam(args: BisectTuneArgs): Promise<TuneSearchR
     }
   }
 
-  const applyEntry = (entry: { value: number; metric: number }): void => {
+  const applyEntry = (entry: { index: number; metric: number }): void => {
     const side = classifyMetric(entry.metric, target);
     if (side === 'inside') {
       return;
@@ -357,28 +389,24 @@ export async function bisectTuneParam(args: BisectTuneArgs): Promise<TuneSearchR
     const needHigherMetric = side === 'below';
     const needHigherParam = increasing ? needHigherMetric : !needHigherMetric;
     if (needHigherParam) {
-      lo = integer ? entry.value + 1 : entry.value;
+      loIdx = entry.index + 1;
     } else {
-      hi = integer ? entry.value - 1 : entry.value;
+      hiIdx = entry.index - 1;
     }
   };
 
   applyEntry(first);
 
   while (steps < maxSteps) {
-    if (integer) {
-      if (lo > hi) {
-        break;
-      }
-    } else if (hi - lo <= 1e-7) {
+    if (loIdx > hiIdx) {
       break;
     }
 
-    const nextValue = clampCandidate(midpoint(lo, hi));
-    if (evaluated.some((entry) => sameValue(entry.value, nextValue, integer))) {
+    const nextIndex = midpoint(loIdx, hiIdx);
+    if (evaluated.some((entry) => entry.index === nextIndex)) {
       break;
     }
-    const entry = await record(nextValue);
+    const entry = await record(nextIndex);
     if (isInside(entry)) {
       return finish(entry, true);
     }
@@ -408,7 +436,10 @@ export async function resolvePatchTune(args: ResolvePatchTuneArgs): Promise<Reso
     return { patch, searchSimulations: 0 };
   }
 
-  const target = deriveTuneTarget(args.contracts, args.deathSpotId);
+  const target = deriveTuneTarget(args.contracts, args.deathSpotId, (metric, persona) => {
+    const metrics = args.baseMetrics(args.deathSpotId, persona);
+    return metrics ? resolveTuneMetric(metrics, metric) : undefined;
+  });
   if (!target) {
     return { patch, searchSimulations: 0 };
   }

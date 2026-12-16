@@ -35,6 +35,45 @@ describe('Nexus prompts prefer minimal fixes', () => {
       expect(system).toMatch(/smallest change/i);
       expect(system).toMatch(/avoid extreme values/i);
       expect(system).toMatch(/trivially easy/i);
+      expect(system).toMatch(/Feel dictionary/i);
+      expect(system).toMatch(/floaty/i);
+      expect(system).toMatch(/heavy/i);
+      expect(system).toMatch(/late jumps feel unfair/i);
+      expect(system).toMatch(/hard but fair/i);
+      expect(system).toMatch(/±2 px/);
     }
+  });
+
+  it('offers a shorter prompt for timeout retries', () => {
+    const schema = canonicalParamSchema();
+    const longMessages = buildProposeMessages(
+      {
+        request: 'the jump feels too floaty, keep the same height',
+        diagnosis: 'The jump hangs in the air too long.',
+        params: DEFAULT_MECHANICS_PARAMS,
+        paramSchema: schema,
+        spotId: 'long-gap',
+        baselineMetrics: { timeToLand: 59, maxJumpHeight: 119.5 },
+      },
+      schema,
+    );
+    const shortMessages = buildProposeMessages(
+      {
+        request: 'the jump feels too floaty, keep the same height',
+        diagnosis: 'The jump hangs in the air too long.',
+        params: DEFAULT_MECHANICS_PARAMS,
+        paramSchema: schema,
+        spotId: 'long-gap',
+        baselineMetrics: { timeToLand: 59, maxJumpHeight: 119.5 },
+        shortPrompt: true,
+      },
+      schema,
+    );
+    const longSize = longMessages.reduce((sum, message) => sum + message.content.length, 0);
+    const shortSize = shortMessages.reduce((sum, message) => sum + message.content.length, 0);
+    expect(shortSize).toBeLessThan(longSize * 0.7);
+    expect(shortMessages[0].content).toMatch(/Feel dictionary/i);
+    expect(shortMessages[0].content).toMatch(/±2 px/);
+    expect(JSON.stringify(shortMessages)).not.toContain('shortPrompt');
   });
 });
