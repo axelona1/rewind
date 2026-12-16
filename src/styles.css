@@ -109,13 +109,20 @@ body {
 }
 
 .panel {
-  display: flex;
-  flex-direction: column;
+  position: relative;
   min-height: 0;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 14px;
   background: linear-gradient(180deg, rgba(18, 27, 39, 0.94), rgba(11, 17, 25, 0.94));
+}
+
+/* Absolute inner keeps the panel from inflating the grid row; the body scrolls. */
+.panel__inner {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .panel__header {
@@ -270,6 +277,117 @@ body {
 .btn:focus-visible {
   outline: 2px solid var(--cyan);
   outline-offset: 2px;
+}
+
+/* --- Temporary ghost debug panel ---------------------------------------- */
+.ghost-debug {
+  padding: 7px 9px;
+  border: 1px solid rgba(34, 211, 238, 0.18);
+  border-radius: 9px;
+  background: rgba(34, 211, 238, 0.035);
+}
+
+.ghost-debug > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  list-style: none;
+  cursor: pointer;
+}
+
+.ghost-debug > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ghost-debug > summary::after {
+  content: '▸';
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.ghost-debug[open] > summary::after {
+  content: '▾';
+}
+
+.ghost-debug__badge {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.ghost-debug__body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.ghost-debug__controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.ghost-debug__field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.ghost-debug__field select {
+  width: 100%;
+  padding: 4px 5px;
+  border: 1px solid rgba(148, 197, 214, 0.22);
+  border-radius: 6px;
+  background: rgba(5, 10, 16, 0.8);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+}
+
+.ghost-debug__field select:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 1px;
+}
+
+.ghost-debug__run {
+  flex: none;
+  padding: 6px 8px;
+  border-color: rgba(34, 211, 238, 0.45);
+  color: var(--cyan);
+  font-size: 11px;
+}
+
+.ghost-debug__run:not(:disabled):hover {
+  background: rgba(34, 211, 238, 0.1);
+}
+
+.ghost-debug__metrics {
+  margin: 0;
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.ghost-debug__meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.ghost-debug__meta:empty {
+  display: none;
 }
 
 /* --- Death Inspector ----------------------------------------------------- */

@@ -4,7 +4,7 @@
 
 REWIND is a web tool for tuning platformer game feel. Describe how a jump should feel, and a fast AI loop adjusts the mechanics, replays your exact inputs and proves the fix with hundreds of simulated players.
 
-The project is currently at **P3: death screen and timeline**. Ghost simulations and the Nexus fix loop are not implemented yet. See [`SPEC.md`](./SPEC.md) for the full product spec (in Spanish).
+The project is currently at **P4: headless ghost simulation and metrics**. The Nexus fix loop is not implemented yet. See [`SPEC.md`](./SPEC.md) for the full product spec (in Spanish).
 
 ## Requirements
 
@@ -33,15 +33,17 @@ npm run preview  # preview the production build locally
 
 Cross the late gap, long gap, low-ceiling corridor and dash gap to reach the goal. Falling into a pit freezes the run on the death frame. Use the bottom timeline (click, drag, or `←` `→`) to inspect the last 3 seconds with a faint path trail, measured ledge/jump bracket, event markers, and the death Inspector. Press `R` to restart or `P` to replay the last saved Run.
 
+The temporary **Ghost debug** panel at the top of the Inspector runs 300 seeded ghosts for a chosen spot and persona, shows success rate, timing window and measured milliseconds, and draws up to 30 translucent ghost trails on the canvas.
+
 ## Layout
 
 ```text
 src/
   engine/   deterministic 60 Hz simulation, events, Run recorder/replay, hashing
             (no DOM, no Date.now, no Math.random)
-  render/   stateless Canvas 2D drawing, debug overlay, replay badge, path trail
-  ui/       DOM shell, Inspector, scrub timeline, keyboard input, fixed-step loop, RunStore
-  sim/      Web Worker placeholder for headless ghost runs
+  render/   stateless Canvas 2D drawing, overlays, path trail, ghost trails
+  ui/       DOM shell, Inspector, scrub timeline, ghost debug, input loop, RunStore
+  sim/      spot trials, seeded personas/PRNG, ghost runs, Web Worker pool + fallback
 server/     small Node endpoints
 api/        Vercel Functions entrypoints (re-export from server/)
 ```
@@ -71,13 +73,23 @@ api/        Vercel Functions entrypoints (re-export from server/)
 - The Inspector shows spot id, cause, and death frame, plus a “What should change?” box with quick chips (`too floaty`, `late jumps feel unfair`, `make this gap hard but fair`).
 - `Save as test` stores the Run under `rewind.tests.v1` via `RunStore`; saved tests survive the last-10 Runs cap. Submitting a request stores it with the saved test and shows `AI fix coming soon` (no AI call yet).
 
+### Ghost simulation and metrics
+
+- `src/sim/trials.ts` defines one scripted trial per problem spot: start just before the spot, run right, and press jump (`late-gap`, `long-gap`, `low-ceiling`) or dash (`dash-gap`) at a frame offset from the spot's reference frame. Success means crossing the spot exit alive.
+- `timingWindow(spotId, params)` sweeps offsets `-12..+12` and returns the successful offsets plus the width of the widest contiguous range. With defaults: `late-gap` `-12..0` (13 frames), `dash-gap` `-3..+3` (7 frames), `coyoteFrames: 4` widens `late-gap` to `-12..+4` (17 frames). In the current level, `long-gap` and `low-ceiling` sit on solid floor, so their trials pass every offset (25 frames); they still report jump height and landing time.
+- `src/sim/personas.ts` is the single persona config: novice N(+2, 4) with 25% early jump releases, average N(+1, 2), expert N(0, 0.7). All sampling uses the seeded `mulberry32` PRNG — no `Math.random`.
+- `runGhosts(spotId, params, persona, n, seed)` returns `successRate`, `timingWindow`, `maxJumpHeight`, `timeToLand`, `deaths` by spot, and the `ghosts` list with trails. Same seed always gives identical metrics.
+- `ghostsFromRun(run, params, persona, n, seed)` shifts jump press/release frames of a recorded Run by persona offsets and replays it headless (used later for regression and before/after comparisons).
+- `runGhostBatch(requests, options)` runs N ghosts × K param candidates across a 2–4 worker pool (`src/sim/ghost.worker.ts`) and falls back to the main thread if workers are unavailable or fail. Specs are sampled on the main thread and merged by index, so metrics are identical regardless of worker scheduling.
+- The Ghost debug panel uses a fixed seed (`20261216`) and 300 ghosts; in headless Chrome the full run takes about 130–170 ms including worker startup.
+
 ## Status
 
 - [x] P0 · Project scaffold and 960x540 canvas shell
 - [x] P1 · Deterministic engine, level and playable Canvas 2D rendering
 - [x] P2 · Recording, replay and determinism tests
 - [x] P3 · Death screen, scrub timeline and saved tests
-- [ ] P4 · Ghosts and metrics
+- [x] P4 · Headless ghost trials, personas, worker pool and debug panel
 - [ ] P5 · Nexus API
 - [ ] P6 · Full loop and before/after replay
 - [ ] P7 · Regression and results

@@ -8,6 +8,8 @@ export interface SidePanelOptions {
   onReplay: () => void;
   runs?: readonly Run[];
   runStore: RunStore;
+  /** Optional debug section rendered at the top of the panel body. */
+  debugPanel?: HTMLElement;
 }
 
 export interface SidePanelHandle {
@@ -223,6 +225,9 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
   testsSection.append(testsHead, testsList);
   deathView.append(summary, form, testsSection);
 
+  if (options.debugPanel) {
+    body.append(options.debugPanel);
+  }
   body.append(liveView, deathView);
 
   // --- Footer actions -----------------------------------------------------
@@ -239,7 +244,10 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
 
   actions.append(restartButton, replayButton);
 
-  panel.append(header, body, actions);
+  const inner = document.createElement('div');
+  inner.className = 'panel__inner';
+  inner.append(header, body, actions);
+  panel.append(inner);
 
   // --- State and behaviour ------------------------------------------------
   let currentReview: DeathReview | null = null;

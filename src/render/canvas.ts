@@ -28,6 +28,12 @@ export interface TrailPoint {
   y: number;
 }
 
+export interface GhostTrail {
+  trail: readonly TrailPoint[];
+  success: boolean;
+  offset?: number;
+}
+
 export interface RenderOptions {
   /** Present while the stage is showing a recorded Run replay. */
   replay?: ReplayInfo;
@@ -35,6 +41,8 @@ export interface RenderOptions {
   inspect?: InspectInfo;
   /** Faint path of the player up to the inspected frame (player centers). */
   trail?: readonly TrailPoint[];
+  /** Up to 30 translucent ghost trails from the debug simulation. */
+  ghosts?: readonly GhostTrail[];
 }
 
 /**
@@ -70,6 +78,9 @@ export function renderGame(
   drawSpotLabels(ctx, level, activeSpot?.id);
   drawTiles(ctx, level);
   drawGoal(ctx, level, state.status === 'won');
+  if (options.ghosts && options.ghosts.length > 0) {
+    drawGhostTrails(ctx, options.ghosts);
+  }
   if (options.trail && options.trail.length > 1) {
     drawTrail(ctx, options.trail);
   }
@@ -236,6 +247,62 @@ function drawGoal(ctx: CanvasRenderingContext2D, level: Level, reached: boolean)
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('GOAL', centerX, y - 14);
+
+  ctx.restore();
+}
+
+function drawGhostTrails(ctx: CanvasRenderingContext2D, ghosts: readonly GhostTrail[]): void {
+  const count = Math.min(30, ghosts.length);
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (let index = 0; index < count; index += 1) {
+    const ghost = ghosts[index];
+    const points = ghost.trail;
+    if (points.length < 2) {
+      continue;
+    }
+
+    const rgb = ghost.success ? '94, 242, 176' : '255, 122, 107';
+    ctx.strokeStyle = `rgba(${rgb}, ${ghost.success ? 0.17 : 0.12})`;
+    ctx.lineWidth = 1.25;
+
+    ctx.beginPath();
+    let started = false;
+    let lastVisible: TrailPoint | null = null;
+    for (const point of points) {
+      if (point.y > STAGE_HEIGHT + 30) {
+        started = false;
+        continue;
+      }
+      if (!started) {
+        ctx.moveTo(point.x, point.y);
+        started = true;
+      } else {
+        ctx.lineTo(point.x, point.y);
+      }
+      lastVisible = point;
+    }
+    ctx.stroke();
+
+    if (lastVisible) {
+      ctx.fillStyle = `rgba(${rgb}, ${ghost.success ? 0.09 : 0.06})`;
+      ctx.strokeStyle = `rgba(${rgb}, ${ghost.success ? 0.24 : 0.16})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(
+        lastVisible.x - PLAYER_WIDTH / 2,
+        lastVisible.y - PLAYER_HEIGHT / 2,
+        PLAYER_WIDTH,
+        PLAYER_HEIGHT,
+        9,
+      );
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
 
   ctx.restore();
 }

@@ -16,10 +16,12 @@ import {
 import {
   renderGame,
   setupStageCanvas,
+  type GhostTrail,
   type InspectInfo,
   type ReplayInfo,
   type TrailPoint,
 } from '../render/canvas';
+import type { GhostMetrics } from '../sim/types';
 import { createDeathReview, type DeathReview } from './deathReview';
 import { RunStore } from './runStore';
 
@@ -27,6 +29,7 @@ export interface GameHandle {
   restart(): void;
   replayLast(): void;
   scrubTo(frame: number): void;
+  setGhostTrails(metrics: GhostMetrics | null): void;
   destroy(): void;
 }
 
@@ -98,6 +101,7 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
   let deathReview: DeathReview | null = null;
   let scrubFrame = 0;
   let trailPoints: TrailPoint[] = [];
+  let ghostTrails: GhostTrail[] = [];
 
   const held = new Set<string>();
   let accumulator = 0;
@@ -134,6 +138,7 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
       replay: replayInfo,
       inspect: inspectInfo,
       trail,
+      ghosts: ghostTrails.length > 0 ? ghostTrails : undefined,
     });
 
     // Minimal run telemetry for accessibility tooling and end-to-end tests.
@@ -149,6 +154,7 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     canvas.dataset.scrubFrame = deathReview ? String(scrubFrame) : '0';
     canvas.dataset.deathFrame = deathReview ? String(deathReview.deathFrame) : '0';
     canvas.dataset.trail = String(trail?.length ?? 0);
+    canvas.dataset.ghosts = String(ghostTrails.length);
     canvas.dataset.runId = mode === 'replay' && replayRun ? replayRun.id : recorder.id;
     canvas.dataset.savedRuns = String(store.list().length);
   }
@@ -160,6 +166,7 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     deathReview = null;
     scrubFrame = 0;
     trailPoints = [];
+    ghostTrails = [];
     runSaved = false;
     recorder = createRunRecorder(LEVEL, params, createRunId());
     state = recorder.state;
@@ -175,6 +182,7 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     deathReview = null;
     scrubFrame = 0;
     trailPoints = [];
+    ghostTrails = [];
     state = createInitialState(LEVEL);
     accumulator = 0;
     options.onDeathReview?.(null);
@@ -245,6 +253,31 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     }
     scrubFrame = clamped;
     options.onScrub?.(scrubFrame, deathReview.deathFrame);
+    publish();
+  }
+
+  function setGhostTrails(metrics: GhostMetrics | null): void {
+    if (!metrics) {
+      ghostTrails = [];
+      publish();
+      return;
+    }
+
+    const all = metrics.ghosts;
+    const maxTrails = 30;
+    const count = Math.min(maxTrails, all.length);
+    const picked: GhostTrail[] = [];
+
+    for (let index = 0; index < count; index += 1) {
+      const ghostIndex =
+        count === all.length
+          ? index
+          : Math.round((index * (all.length - 1)) / Math.max(1, count - 1));
+      const ghost = all[ghostIndex];
+      picked.push({ trail: ghost.trail, success: ghost.success, offset: ghost.offset });
+    }
+
+    ghostTrails = picked;
     publish();
   }
 
@@ -387,6 +420,7 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     restart,
     replayLast,
     scrubTo,
+    setGhostTrails,
     destroy(): void {
       destroyed = true;
       cancelAnimationFrame(rafId);

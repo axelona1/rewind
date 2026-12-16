@@ -1,17 +1,28 @@
-/**
- * Headless ghost simulation worker (P0 placeholder).
- * Ghost runs will execute here without touching the DOM.
- */
+import { simulateGhostSpec } from './ghosts';
+import type { GhostWorkerRequest, GhostWorkerResponse } from './types';
+
 interface WorkerScope {
-  onmessage: ((event: MessageEvent<{ type?: string }>) => void) | null;
-  postMessage(message: unknown): void;
+  onmessage: ((event: MessageEvent<GhostWorkerRequest>) => void) | null;
+  postMessage(message: GhostWorkerResponse): void;
 }
 
 const workerScope = self as unknown as WorkerScope;
 
 workerScope.onmessage = (event) => {
-  if (event.data?.type === 'ping') {
-    workerScope.postMessage({ type: 'pong' });
+  const data = event.data;
+  if (!data || data.type !== 'simulate') {
+    return;
+  }
+
+  try {
+    const ghosts = data.specs.map((spec) => simulateGhostSpec(data.spotId, data.params, spec));
+    workerScope.postMessage({ type: 'result', jobId: data.jobId, ghosts });
+  } catch (error) {
+    workerScope.postMessage({
+      type: 'error',
+      jobId: data.jobId,
+      message: error instanceof Error ? error.message : String(error),
+    });
   }
 };
 

@@ -1,18 +1,22 @@
 import { LEVEL } from '../engine';
 import { STAGE_HEIGHT, STAGE_WIDTH } from '../render/stage';
 import { startGame, type GameHandle } from './game';
+import { createGhostDebug, type GhostDebugHandle } from './ghostDebug';
 import { createSidePanel } from './panels';
 import { RunStore } from './runStore';
 import { createTimeline, type TimelineHandle } from './timeline';
 
 let activeGame: GameHandle | null = null;
 let activeTimeline: TimelineHandle | null = null;
+let activeGhostDebug: GhostDebugHandle | null = null;
 
 export function mountApp(root: HTMLElement): void {
   activeGame?.destroy();
   activeGame = null;
   activeTimeline?.destroy();
   activeTimeline = null;
+  activeGhostDebug?.destroy();
+  activeGhostDebug = null;
   root.replaceChildren();
 
   const runStore = new RunStore();
@@ -38,7 +42,7 @@ export function mountApp(root: HTMLElement): void {
 
   const status = document.createElement('span');
   status.className = 'pill';
-  status.textContent = 'P3 · Death review';
+  status.textContent = 'P4 · Ghosts & metrics';
 
   topbar.append(brand, status);
 
@@ -67,11 +71,17 @@ export function mountApp(root: HTMLElement): void {
   });
   activeTimeline = timeline;
 
+  const ghostDebug = createGhostDebug({
+    onResult: (metrics) => activeGame?.setGhostTrails(metrics),
+  });
+  activeGhostDebug = ghostDebug;
+
   const sidePanel = createSidePanel(LEVEL, {
     runStore,
     onRestart: () => activeGame?.restart(),
     onReplay: () => activeGame?.replayLast(),
     runs: runStore.list(),
+    debugPanel: ghostDebug.element,
   });
 
   workspace.append(stageColumn, sidePanel.element);
@@ -85,6 +95,7 @@ export function mountApp(root: HTMLElement): void {
     onDeathReview: (review) => {
       timeline.setReview(review);
       sidePanel.setDeathReview(review);
+      ghostDebug.setOpen(review === null);
     },
     onScrub: (frame) => timeline.setScrub(frame),
   });
@@ -95,6 +106,8 @@ export function mountApp(root: HTMLElement): void {
       activeGame = null;
       activeTimeline?.destroy();
       activeTimeline = null;
+      activeGhostDebug?.destroy();
+      activeGhostDebug = null;
     });
   }
 }
