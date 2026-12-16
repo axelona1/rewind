@@ -151,10 +151,30 @@ export const proposeInputSchema = z.object({
 });
 export type ProposeInput = z.infer<typeof proposeInputSchema>;
 
+export const tuneDirectionSchema = z.enum(['up', 'down']);
+
+export const tuneSpecSchema = z
+  .object({
+    param: z.string().trim().min(1),
+    direction: tuneDirectionSchema,
+    min: z.number().finite(),
+    max: z.number().finite(),
+  })
+  .superRefine((tune, ctx) => {
+    if (tune.min > tune.max) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['min'],
+        message: 'tune min must be <= max',
+      });
+    }
+  });
+
 const previousPatchSchema = z.object({
   name: z.string().trim().min(1),
   changes: z.record(z.string(), z.number().finite()),
   rationale: z.string().trim().min(1),
+  tune: tuneSpecSchema.optional(),
 });
 
 export const refineInputSchema = z.object({
@@ -230,6 +250,7 @@ export const patchSchema = z.object({
   name: z.string().trim().min(1),
   changes: z.record(z.string(), z.number().finite()),
   rationale: z.string().trim().min(1),
+  tune: tuneSpecSchema.optional(),
 });
 export type Patch = z.infer<typeof patchSchema>;
 
@@ -319,7 +340,7 @@ export function validateProposeOutput(
 
   parsed.data.patches.forEach((patch, patchIndex) => {
     const entries = Object.entries(patch.changes);
-    if (entries.length === 0) {
+    if (entries.length === 0 && !patch.tune) {
       errors.push(`patches.${patchIndex}.changes: at least one parameter must change`);
     }
     for (const [name, paramValue] of entries) {
@@ -340,6 +361,33 @@ export function validateProposeOutput(
       }
       if (spec.integer && !Number.isInteger(paramValue)) {
         errors.push(`patches.${patchIndex}.changes.${name}: must be an integer`);
+      }
+    }
+
+    if (patch.tune) {
+      const { param, min, max } = patch.tune;
+      const spec = specs.get(param);
+      if (!spec) {
+        errors.push(`patches.${patchIndex}.tune.param: unknown parameter`);
+      } else {
+        if (min < spec.min || min > spec.max) {
+          errors.push(
+            `patches.${patchIndex}.tune.min: ${min} is outside allowed range ${spec.min}..${spec.max}`,
+          );
+        }
+        if (max < spec.min || max > spec.max) {
+          errors.push(
+            `patches.${patchIndex}.tune.max: ${max} is outside allowed range ${spec.min}..${spec.max}`,
+          );
+        }
+        if (spec.integer) {
+          if (!Number.isInteger(min)) {
+            errors.push(`patches.${patchIndex}.tune.min: must be an integer`);
+          }
+          if (!Number.isInteger(max)) {
+            errors.push(`patches.${patchIndex}.tune.max: must be an integer`);
+          }
+        }
       }
     }
   });

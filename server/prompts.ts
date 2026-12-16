@@ -23,9 +23,24 @@ Rules:
 const PATCH_RULES = `Return ONLY a JSON object with this exact shape (no markdown, no prose):
 {
   "patches": [
-    { "name": string, "changes": { "<paramName>": number }, "rationale": string },
-    { "name": string, "changes": { "<paramName>": number }, "rationale": string },
-    { "name": string, "changes": { "<paramName>": number }, "rationale": string }
+    {
+      "name": string,
+      "changes": { "<paramName>": number },
+      "rationale": string,
+      "tune"?: { "param": string, "direction": "up" | "down", "min": number, "max": number }
+    },
+    {
+      "name": string,
+      "changes": { "<paramName>": number },
+      "rationale": string,
+      "tune"?: { "param": string, "direction": "up" | "down", "min": number, "max": number }
+    },
+    {
+      "name": string,
+      "changes": { "<paramName>": number },
+      "rationale": string,
+      "tune"?: { "param": string, "direction": "up" | "down", "min": number, "max": number }
+    }
   ],
   "contracts": [
     {
@@ -41,8 +56,11 @@ const PATCH_RULES = `Return ONLY a JSON object with this exact shape (no markdow
 }
 
 Rules:
-- Propose exactly 3 distinct patches. Each patch must change at least one parameter from the supplied paramSchema. Never use a parameter name that is not in paramSchema.
+- Propose exactly 3 distinct patches. Each patch must change at least one parameter from the supplied paramSchema (either in changes or via tune). Never use a parameter name that is not in paramSchema.
 - Every changed value must be finite and strictly inside that parameter's [min, max] range. Parameters marked integer:true must be integers. Never clamp values; choose valid values.
+- A patch may include a "tune" block to mark ONE parameter (the knob) that a local simulator will calibrate exactly. You choose the knob, the direction and the search bounds; the simulator runs a bisection (at most 8 steps) between tune.min and tune.max, measuring the death spot's target contract metric with 300 seeded ghosts per step for the contract's persona (average by default), and replaces that parameter's value with the best value it finds. All other changes in the patch stay fixed.
+- tune.param must be a parameter from paramSchema (ideally also present in changes as a starting value). tune.min and tune.max must be finite, inside that parameter's [min, max] range, with min <= max; for integer:true parameters both bounds must be integers. tune.direction is the way to move the knob from its current value toward the target band ("up" = increase the parameter, "down" = decrease it).
+- Use tune whenever the request asks for a specific numeric band or precise calibration, especially success-rate bands such as "hard but fair: 60-70% success for average players". Put the exact target band in the contracts, pick the most relevant knob for the death spot, and let the simulator find the exact value instead of guessing it. Example: for dash-gap that is too easy, tune dashDistance or dashFrames with direction "down" and a min/max range spanning the transition, while the contracts say successRate >= 0.6 and successRate <= 0.7 for average.
 - contracts must contain at least one contract.
 - Contract metrics are limited to maxJumpHeight, successRate, timingWindow, timeToLand. Ops are limited to >=, <=, within, maxDrop.
 - successRate values are fractions from 0 to 1 (for example 0.8, not 80). maxDrop values are fractions from 0 to 1. "within" requires a tolerance >= 0. timingWindow is in frames, maxJumpHeight is in pixels, timeToLand is in frames.
@@ -52,7 +70,7 @@ Rules:
 - Every contract must be realistically achievable by at least one of your 3 patches, and the death spot must still be crossable. Use baselineMetrics to calibrate successRate bounds instead of guessing impossible targets.
 - Keep patch names to 2-4 words, each rationale to at most 15 words, and patchNotes to at most 30 words so responses stay fast.
 - Use the diagnosis, baselineMetrics, params and paramSchema to make targeted fixes that address the request without breaking other spots or personas.
-- Prefer the smallest change that satisfies the request: change as few parameters as possible and move each parameter as little as possible from its current value. REWIND ranks passing patches by change size, so oversized patches lose to minimal ones that also pass.
+- Prefer the smallest change that satisfies the request: change as few parameters as possible and move each parameter as little as possible from its current value. REWIND ranks passing patches by change size, so oversized patches lose to minimal ones that also pass. The simulator's tuned value counts toward change size.
 - Avoid extreme values near a parameter's min or max unless the request explicitly requires it. Making the game trivially easy is not a good fix.
 - patchNotes explains the tradeoffs in designer language, not code.
 - Return JSON only.`;

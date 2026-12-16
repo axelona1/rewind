@@ -13,6 +13,7 @@ import {
 } from '../sim/evaluate';
 import { runGhostBatch, runRunGhostBatch } from '../sim/ghostPool';
 import { PERSONA_IDS, type PersonaId } from '../sim/personas';
+import { resolvePatchTune } from '../sim/tune';
 import {
   summarizeRegression,
   type RegressionCheck,
@@ -274,6 +275,7 @@ function toRefineResult(evaluation: PatchEvaluation, patchIndex: number): unknow
     failedRegressions: evaluation.regressions
       .filter((regression) => !regression.passed)
       .map((regression) => regression.message),
+    tune: evaluation.tune ?? null,
   };
 }
 
@@ -606,8 +608,30 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
     const evaluatePatch = async (
       patch: FixPatch,
       proposal: FixProposal,
+      onTuneStep?: (simulatedGhosts: number) => void,
     ): Promise<PatchEvaluation> => {
-      const params = applyPatchParams(beforeParams, patch.changes);
+      const resolved = await resolvePatchTune({
+        patch,
+        contracts: proposal.contracts,
+        deathSpotId,
+        baseParams: beforeParams,
+        baseMetrics: (spotId, persona) => baselineCache.get(metricsKey(spotId, persona)),
+        measureTrial: async (spotId, params, persona, n, seed) => {
+          checkAlive();
+          checkDeadline();
+          const [metrics] = await runGhostBatch([{ spotId, params, persona, n, seed }]);
+          checkAlive();
+          return metrics;
+        },
+        n: FIX_LOOP_GHOST_COUNT,
+        seed: FIX_LOOP_SEED,
+        onSearchStep: (count) => {
+          checkAlive();
+          onTuneStep?.(count);
+        },
+      });
+      const effectivePatch = resolved.patch;
+      const params = applyPatchParams(beforeParams, effectivePatch.changes);
       const entries = new Map<string, { spotId: SpotId; persona: PersonaId }>();
 
       for (const persona of PERSONA_IDS) {
@@ -702,13 +726,13 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         ]),
       ) as Record<PersonaId, GhostMetrics>;
       const averageSuccess = averagePersonaSuccess(personaMetrics);
-      const changeSize = patchChangeSize(beforeParams, patch.changes);
+      const changeSize = patchChangeSize(beforeParams, effectivePatch.changes);
       const passed =
         contracts.every((contract) => contract.passed) &&
         regressions.every((regression) => regression.passed);
 
       return {
-        patch,
+        patch: effectivePatch,
         params,
         patchNotes: proposal.patchNotes,
         personaMetrics,
@@ -717,7 +741,9 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         contracts,
         regressions,
         passed,
+        tune: resolved.result,
         simulatedGhosts:
+          resolved.searchSimulations +
           requests.reduce((sum, entry) => sum + entry.n, 0) +
           runRequests.reduce((sum, entry) => sum + entry.n, 0),
       };
@@ -753,6 +779,7 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
           .filter((contract) => !contract.passed)
           .map((contract) => `${contract.label}: ${contract.actualText}`),
         regressions: entry.evaluation.regressions,
+        tune: entry.evaluation.tune,
         selected: entry.evaluation === evaluation,
       }));
       const aiTotalMs = Math.max(0, Math.min(elapsedMs, aiMs));
@@ -776,6 +803,7 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         afterMetrics: evaluation.personaMetrics,
         passed: evaluation.passed,
         changeSize: evaluation.changeSize,
+        tune: evaluation.tune,
         afterVerdict,
         rounds: roundsCount,
         simulations,
@@ -835,9 +863,14 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         for (let index = 0; index < proposal.patches.length; index += 1) {
           checkAlive();
           checkDeadline();
-          const evaluation = await evaluatePatch(proposal.patches[index], proposal);
+          let countedSearchSimulations = 0;
+          const evaluation = await evaluatePatch(proposal.patches[index], proposal, (count) => {
+            countedSearchSimulations += count;
+            simulations += count;
+            updateCounter();
+          });
           checkAlive();
-          simulations += evaluation.simulatedGhosts;
+          simulations += evaluation.simulatedGhosts - countedSearchSimulations;
           updateCounter();
           roundEvaluations.push(evaluation);
           allEvaluations.push({ evaluation, round });

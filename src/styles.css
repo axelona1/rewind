@@ -1013,6 +1013,20 @@ body {
   color: var(--muted);
 }
 
+.fix-patch-tune,
+.regression-candidate__tune {
+  margin: 0;
+  padding: 4px 6px;
+  border: 1px solid rgba(34, 211, 238, 0.22);
+  border-radius: 6px;
+  background: rgba(34, 211, 238, 0.06);
+  color: #c9f5fc;
+  font-family: 'Consolas', 'Cascadia Mono', monospace;
+  font-size: 9.5px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
 .fix-feel-terms {
   display: flex;
   flex-wrap: wrap;

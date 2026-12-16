@@ -150,6 +150,80 @@ describe('zod schemas and output validation', () => {
     }
   });
 
+  it('accepts a valid tune block and rejects tune values outside the param range or invalid bounds', () => {
+    const paramSchema = canonicalParamSchema();
+
+    const tuned = validProposeOutput();
+    tuned.patches[0].tune = {
+      param: 'dashDistance',
+      direction: 'down',
+      min: 100,
+      max: 132,
+    };
+    expect(validateProposeOutput(tuned, paramSchema, LOCK_HEIGHT_REQUEST).success).toBe(true);
+
+    const integerTuned = validProposeOutput();
+    integerTuned.patches[0].tune = {
+      param: 'dashFrames',
+      direction: 'down',
+      min: 4,
+      max: 12,
+    };
+    expect(validateProposeOutput(integerTuned, paramSchema, LOCK_HEIGHT_REQUEST).success).toBe(true);
+
+    const outOfRange = validProposeOutput();
+    outOfRange.patches[0].tune = {
+      param: 'dashDistance',
+      direction: 'down',
+      min: 10,
+      max: 132,
+    };
+    const rangeResult = validateProposeOutput(outOfRange, paramSchema, LOCK_HEIGHT_REQUEST);
+    expect(rangeResult.success).toBe(false);
+    if (!rangeResult.success) {
+      expect(rangeResult.error).toMatch(/tune\.min.*outside allowed range/);
+    }
+
+    const fractionalInteger = validProposeOutput();
+    fractionalInteger.patches[0].tune = {
+      param: 'dashFrames',
+      direction: 'down',
+      min: 4.5,
+      max: 12,
+    };
+    const integerResult = validateProposeOutput(
+      fractionalInteger,
+      paramSchema,
+      LOCK_HEIGHT_REQUEST,
+    );
+    expect(integerResult.success).toBe(false);
+    if (!integerResult.success) {
+      expect(integerResult.error).toMatch(/tune\.min.*integer/);
+    }
+
+    const unknownParam = validProposeOutput();
+    unknownParam.patches[0].tune = {
+      param: 'moonGravity',
+      direction: 'down',
+      min: 0,
+      max: 1,
+    };
+    const unknownResult = validateProposeOutput(unknownParam, paramSchema, LOCK_HEIGHT_REQUEST);
+    expect(unknownResult.success).toBe(false);
+    if (!unknownResult.success) {
+      expect(unknownResult.error).toMatch(/tune\.param.*unknown parameter/);
+    }
+
+    const inverted = validProposeOutput();
+    inverted.patches[0].tune = {
+      param: 'dashDistance',
+      direction: 'down',
+      min: 132,
+      max: 100,
+    };
+    expect(validateProposeOutput(inverted, paramSchema, LOCK_HEIGHT_REQUEST).success).toBe(false);
+  });
+
   it('rejects wrong patch counts, unknown metrics/ops, bad contracts and missing jump-height constraints', () => {
     const paramSchema = canonicalParamSchema();
 

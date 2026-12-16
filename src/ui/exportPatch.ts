@@ -17,6 +17,17 @@ export interface PatchExport {
     notes: string;
     changeSize: number;
     changes: Record<string, { old: number; new: number }>;
+    tune?: {
+      param: string;
+      direction: string;
+      min: number;
+      max: number;
+      value: number;
+      steps: number;
+      metric: string;
+      persona: string;
+      insideBand: boolean;
+    };
   };
   acceptedParams: MechanicsParams;
   params: { before: MechanicsParams; after: MechanicsParams };
@@ -117,6 +128,21 @@ export function buildPatchExport(outcome: FixOutcome): PatchExport {
       notes: outcome.patchNotes,
       changeSize: Number(outcome.changeSize.toFixed(6)),
       changes,
+      ...(outcome.tune
+        ? {
+            tune: {
+              param: outcome.tune.param,
+              direction: outcome.tune.direction,
+              min: outcome.tune.min,
+              max: outcome.tune.max,
+              value: outcome.tune.value,
+              steps: outcome.tune.steps,
+              metric: outcome.tune.metric,
+              persona: outcome.tune.persona,
+              insideBand: outcome.tune.insideBand,
+            },
+          }
+        : {}),
     },
     acceptedParams: { ...outcome.afterParams },
     params: {

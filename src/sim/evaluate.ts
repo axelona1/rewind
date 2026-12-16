@@ -7,10 +7,19 @@ import {
   type SpotId,
 } from '../engine';
 import { PERSONA_IDS, type PersonaId } from './personas';
+import type { TuneSearchResult } from './tune';
 import type { GhostMetrics } from './types';
 
 export type ContractMetric = 'maxJumpHeight' | 'successRate' | 'timingWindow' | 'timeToLand';
 export type ContractOp = '>=' | '<=' | 'within' | 'maxDrop';
+export type TuneDirection = 'up' | 'down';
+
+export interface PatchTuneSpec {
+  param: string;
+  direction: TuneDirection;
+  min: number;
+  max: number;
+}
 
 export interface FixContract {
   metric: ContractMetric;
@@ -25,6 +34,7 @@ export interface FixPatch {
   name: string;
   changes: Record<string, number>;
   rationale: string;
+  tune?: PatchTuneSpec;
 }
 
 export interface FixProposal {
@@ -71,6 +81,8 @@ export interface PatchEvaluation {
   contracts: ContractEvaluation[];
   regressions: RegressionCheck[];
   passed: boolean;
+  /** Local bisection summary when the patch marked a param as tune. */
+  tune?: TuneSearchResult;
   /** Ghost simulations executed for this patch candidate (excludes baseline). */
   simulatedGhosts: number;
 }

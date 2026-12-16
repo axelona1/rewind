@@ -1,6 +1,7 @@
 import type { MechanicsParams, Run, SpotId } from '../engine';
 import type { ContractEvaluation, RegressionCheck } from '../sim/evaluate';
 import type { PersonaId } from '../sim/personas';
+import type { TuneSearchResult } from '../sim/tune';
 import type { GhostMetrics } from '../sim/types';
 import type { AfterVerdict } from './afterVerdict';
 
@@ -13,6 +14,7 @@ export interface CandidateSummary {
   averageSuccess: number;
   failedContracts: string[];
   regressions: RegressionCheck[];
+  tune?: TuneSearchResult;
   selected: boolean;
 }
 
@@ -35,6 +37,7 @@ export interface FixOutcome {
   afterMetrics: Record<PersonaId, GhostMetrics>;
   passed: boolean;
   changeSize: number;
+  tune?: TuneSearchResult;
   afterVerdict: AfterVerdict;
   rounds: number;
   simulations: number;

@@ -5,6 +5,7 @@ import { createButton } from './buttons';
 import type { DeathReview } from './deathReview';
 import { downloadPatchExport } from './exportPatch';
 import type { CandidateSummary, FixAppliedState, FixOutcome } from './fixTypes';
+import type { TuneSearchResult } from '../sim/tune';
 import { MAX_SAVED_RUNS, RunStore } from './runStore';
 
 export interface SidePanelOptions {
@@ -465,6 +466,13 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     return size.toFixed(3);
   }
 
+  function formatTuneSummary(tune: TuneSearchResult): string {
+    const steps = `${tune.steps} step${tune.steps === 1 ? '' : 's'}`;
+    return `Nexus chose the knob: ${tune.param} (${tune.direction}) · simulator found ${formatNumber(
+      tune.value,
+    )} after ${steps}`;
+  }
+
   function makeRegressionCandidate(candidate: CandidateSummary): HTMLElement {
     const card = document.createElement('div');
     card.className = `regression-candidate regression-candidate--${
@@ -503,6 +511,14 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     }
 
     card.append(head);
+
+    if (candidate.tune) {
+      const tuneLine = document.createElement('p');
+      tuneLine.className = 'regression-candidate__tune';
+      tuneLine.dataset.role = 'tune-summary';
+      tuneLine.textContent = formatTuneSummary(candidate.tune);
+      card.append(tuneLine);
+    }
 
     if (!candidate.passed) {
       const reason = document.createElement('p');
@@ -628,6 +644,14 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     rationale.dataset.role = 'patch-rationale';
     rationale.textContent = outcome.patchRationale;
     patchBlock.append(patchTitle, patchName, rationale);
+
+    if (outcome.tune) {
+      const tuneLine = document.createElement('p');
+      tuneLine.className = 'fix-patch-tune';
+      tuneLine.dataset.role = 'patch-tune';
+      tuneLine.textContent = formatTuneSummary(outcome.tune);
+      patchBlock.append(tuneLine);
+    }
 
     if (outcome.patchNotes) {
       const notesTitle = document.createElement('h3');
