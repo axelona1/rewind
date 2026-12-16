@@ -4,7 +4,7 @@
 
 REWIND is a web tool for tuning platformer game feel. Describe how a jump should feel, and a fast AI loop adjusts the mechanics, replays your exact inputs and proves the fix with hundreds of simulated players.
 
-The project is currently at **P2: input recording and replay**. Ghost simulations and the Nexus fix loop are not implemented yet. See [`SPEC.md`](./SPEC.md) for the full product spec (in Spanish).
+The project is currently at **P3: death screen and timeline**. Ghost simulations and the Nexus fix loop are not implemented yet. See [`SPEC.md`](./SPEC.md) for the full product spec (in Spanish).
 
 ## Requirements
 
@@ -25,13 +25,13 @@ npm run preview  # preview the production build locally
 
 | Key | Action |
 | --- | --- |
-| `←` `→` | Run |
+| `←` `→` | Run — or scrub one frame at a time while dead |
 | `Z` | Jump (hold for full height, release early to cut it) |
 | `X` | Dash (once per airtime, refreshed on landing) |
 | `R` | Restart from the start (also exits a replay) |
 | `P` | Replay the latest saved Run at normal speed |
 
-Cross the late gap, long gap, low-ceiling corridor and dash gap to reach the goal. Falling into a pit freezes the run; press `R` to try again, or `P` to replay the last saved Run frame by frame with a `REPLAY` label and frame counter.
+Cross the late gap, long gap, low-ceiling corridor and dash gap to reach the goal. Falling into a pit freezes the run on the death frame. Use the bottom timeline (click, drag, or `←` `→`) to inspect the last 3 seconds with a faint path trail, measured ledge/jump bracket, event markers, and the death Inspector. Press `R` to restart or `P` to replay the last saved Run.
 
 ## Layout
 
@@ -39,8 +39,8 @@ Cross the late gap, long gap, low-ceiling corridor and dash gap to reach the goa
 src/
   engine/   deterministic 60 Hz simulation, events, Run recorder/replay, hashing
             (no DOM, no Date.now, no Math.random)
-  render/   stateless Canvas 2D drawing, debug overlay and replay badge
-  ui/       DOM shell, panels, timeline, keyboard input, fixed-step loop, RunStore
+  render/   stateless Canvas 2D drawing, debug overlay, replay badge, path trail
+  ui/       DOM shell, Inspector, scrub timeline, keyboard input, fixed-step loop, RunStore
   sim/      Web Worker placeholder for headless ghost runs
 server/     small Node endpoints
 api/        Vercel Functions entrypoints (re-export from server/)
@@ -63,12 +63,20 @@ api/        Vercel Functions entrypoints (re-export from server/)
 - `RunStore` keeps the newest 10 Runs in memory and mirrors them to `localStorage` under `rewind.runs.v1`; storage access is guarded with `try/catch`.
 - Replays run at normal 60 Hz speed with a `REPLAY` badge and `FRAME n / total` counter. `R` exits replay into a fresh live run.
 
+### Death review
+
+- Dying freezes the run on the death frame. The Timeline shows the last 3 seconds (up to 180 frames, one tick per frame) with icons and labels for `left ground`, `jump pressed`, `jump started`, `landed`, `dash`, and `died`.
+- Click/drag the timeline or use `←` `→` while dead to scrub. The canvas redraws the exact `stateAtFrame` state with a faint path trail and a `DEATH REVIEW` badge.
+- If jump was pressed after the last ledge departure, a bracket measures the gap as a fact: e.g. `jump pressed 2 frames after leaving the ledge`.
+- The Inspector shows spot id, cause, and death frame, plus a “What should change?” box with quick chips (`too floaty`, `late jumps feel unfair`, `make this gap hard but fair`).
+- `Save as test` stores the Run under `rewind.tests.v1` via `RunStore`; saved tests survive the last-10 Runs cap. Submitting a request stores it with the saved test and shows `AI fix coming soon` (no AI call yet).
+
 ## Status
 
 - [x] P0 · Project scaffold and 960x540 canvas shell
 - [x] P1 · Deterministic engine, level and playable Canvas 2D rendering
 - [x] P2 · Recording, replay and determinism tests
-- [ ] P3 · Death and timeline
+- [x] P3 · Death screen, scrub timeline and saved tests
 - [ ] P4 · Ghosts and metrics
 - [ ] P5 · Nexus API
 - [ ] P6 · Full loop and before/after replay

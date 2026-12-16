@@ -3,25 +3,38 @@ import {
   FIXED_HZ,
   INPUT,
   LEVEL,
+  PLAYER_HEIGHT,
+  PLAYER_WIDTH,
   createInitialState,
   createRunRecorder,
+  stateAtFrame,
   step,
   type Run,
   type RunRecorder,
   type SimState,
 } from '../engine';
-import { renderGame, setupStageCanvas } from '../render/canvas';
+import {
+  renderGame,
+  setupStageCanvas,
+  type InspectInfo,
+  type ReplayInfo,
+  type TrailPoint,
+} from '../render/canvas';
+import { createDeathReview, type DeathReview } from './deathReview';
 import { RunStore } from './runStore';
 
 export interface GameHandle {
   restart(): void;
   replayLast(): void;
+  scrubTo(frame: number): void;
   destroy(): void;
 }
 
 export interface GameOptions {
   runStore?: RunStore;
   onRunsChanged?: (runs: readonly Run[]) => void;
+  onDeathReview?: (review: DeathReview | null) => void;
+  onScrub?: (frame: number, deathFrame: number) => void;
 }
 
 type GameMode = 'play' | 'replay';
@@ -68,6 +81,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
  * - keyboard events only update a held-key set;
  * - requestAnimationFrame drives rendering at display rate;
  * - live play records every input frame from spawn to death or goal;
+ * - a dead run freezes into a scrubbable death review using stateAtFrame;
  * - replay feeds a saved Run's inputs back at the same fixed 60 Hz cadence.
  */
 export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}): GameHandle {
@@ -81,6 +95,9 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
   let runSaved = false;
   let replayRun: Run | null = null;
   let replayFrame = 0;
+  let deathReview: DeathReview | null = null;
+  let scrubFrame = 0;
+  let trailPoints: TrailPoint[] = [];
 
   const held = new Set<string>();
   let accumulator = 0;
@@ -100,22 +117,38 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
   }
 
   function publish(): void {
-    const replayInfo =
-      mode === 'replay' && replayRun
-        ? { frame: replayFrame, totalFrames: replayRun.inputs.length }
-        : undefined;
+    let replayInfo: ReplayInfo | undefined;
+    let inspectInfo: InspectInfo | undefined;
+    let trail: TrailPoint[] | undefined;
+    let viewState: SimState = state;
 
-    renderGame(ctx, state, LEVEL, replayInfo ? { replay: replayInfo } : {});
+    if (mode === 'replay' && replayRun) {
+      replayInfo = { frame: replayFrame, totalFrames: replayRun.inputs.length };
+    } else if (mode === 'play' && deathReview) {
+      inspectInfo = { frame: scrubFrame, deathFrame: deathReview.deathFrame };
+      viewState = stateAtFrame(deathReview.run, deathReview.run.params, LEVEL, scrubFrame);
+      trail = trailPoints.slice(0, scrubFrame + 1);
+    }
+
+    renderGame(ctx, viewState, LEVEL, {
+      replay: replayInfo,
+      inspect: inspectInfo,
+      trail,
+    });
 
     // Minimal run telemetry for accessibility tooling and end-to-end tests.
-    canvas.dataset.frame = String(state.frame);
-    canvas.dataset.status = state.status;
-    canvas.dataset.x = state.x.toFixed(2);
-    canvas.dataset.y = state.y.toFixed(2);
-    canvas.dataset.grounded = String(state.grounded);
+    canvas.dataset.frame = String(viewState.frame);
+    canvas.dataset.status = viewState.status;
+    canvas.dataset.x = viewState.x.toFixed(2);
+    canvas.dataset.y = viewState.y.toFixed(2);
+    canvas.dataset.grounded = String(viewState.grounded);
     canvas.dataset.mode = mode;
     canvas.dataset.replayFrame = String(replayInfo?.frame ?? 0);
     canvas.dataset.replayTotal = String(replayInfo?.totalFrames ?? 0);
+    canvas.dataset.review = deathReview ? 'true' : 'false';
+    canvas.dataset.scrubFrame = deathReview ? String(scrubFrame) : '0';
+    canvas.dataset.deathFrame = deathReview ? String(deathReview.deathFrame) : '0';
+    canvas.dataset.trail = String(trail?.length ?? 0);
     canvas.dataset.runId = mode === 'replay' && replayRun ? replayRun.id : recorder.id;
     canvas.dataset.savedRuns = String(store.list().length);
   }
@@ -124,10 +157,14 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     mode = 'play';
     replayRun = null;
     replayFrame = 0;
+    deathReview = null;
+    scrubFrame = 0;
+    trailPoints = [];
     runSaved = false;
     recorder = createRunRecorder(LEVEL, params, createRunId());
     state = recorder.state;
     accumulator = 0;
+    options.onDeathReview?.(null);
     publish();
   }
 
@@ -135,9 +172,36 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     mode = 'replay';
     replayRun = run;
     replayFrame = 0;
+    deathReview = null;
+    scrubFrame = 0;
+    trailPoints = [];
     state = createInitialState(LEVEL);
     accumulator = 0;
+    options.onDeathReview?.(null);
     publish();
+  }
+
+  function beginDeathReview(run: Run): void {
+    const review = createDeathReview(run);
+    if (!review) {
+      return;
+    }
+
+    deathReview = review;
+    scrubFrame = review.deathFrame;
+    trailPoints = [];
+
+    for (let frame = 0; frame <= review.deathFrame; frame += 1) {
+      const frameState = stateAtFrame(run, run.params, LEVEL, frame);
+      trailPoints.push({
+        x: frameState.x + PLAYER_WIDTH / 2,
+        y: frameState.y + PLAYER_HEIGHT / 2,
+      });
+    }
+
+    held.clear();
+    options.onDeathReview?.(review);
+    options.onScrub?.(scrubFrame, review.deathFrame);
   }
 
   function saveCompletedRun(): void {
@@ -151,6 +215,10 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     runSaved = true;
     store.add(run);
     options.onRunsChanged?.(store.list());
+
+    if (run.result === 'died') {
+      beginDeathReview(run);
+    }
   }
 
   function restart(): void {
@@ -165,6 +233,19 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     }
     held.clear();
     startReplay(latest);
+  }
+
+  function scrubTo(frame: number): void {
+    if (!deathReview || mode !== 'play' || !Number.isFinite(frame)) {
+      return;
+    }
+    const clamped = Math.max(0, Math.min(deathReview.deathFrame, Math.round(frame)));
+    if (clamped === scrubFrame) {
+      return;
+    }
+    scrubFrame = clamped;
+    options.onScrub?.(scrubFrame, deathReview.deathFrame);
+    publish();
   }
 
   function onKeyDown(event: KeyboardEvent): void {
@@ -188,8 +269,18 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
       return;
     }
 
+    if (
+      deathReview &&
+      mode === 'play' &&
+      (event.code === 'ArrowLeft' || event.code === 'ArrowRight')
+    ) {
+      scrubTo(scrubFrame + (event.code === 'ArrowLeft' ? -1 : 1));
+      event.preventDefault();
+      return;
+    }
+
     if (event.code in KEY_BUTTONS) {
-      if (mode === 'play') {
+      if (mode === 'play' && !deathReview) {
         held.add(event.code);
       }
       event.preventDefault();
@@ -295,6 +386,7 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
   return {
     restart,
     replayLast,
+    scrubTo,
     destroy(): void {
       destroyed = true;
       cancelAnimationFrame(rafId);

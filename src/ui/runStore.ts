@@ -1,11 +1,18 @@
 import { MECHANICS_PARAM_KEYS, type Run, type SimEvent } from '../engine';
 
 export const RUNS_STORAGE_KEY = 'rewind.runs.v1';
+export const TESTS_STORAGE_KEY = 'rewind.tests.v1';
 export const MAX_SAVED_RUNS = 10;
 
 export interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+}
+
+/** A Run saved by the user as a future regression test, with its design request. */
+export interface SavedTest {
+  run: Run;
+  request?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -57,6 +64,46 @@ export function isRun(value: unknown): value is Run {
   return true;
 }
 
+export function isSavedTest(value: unknown): value is SavedTest {
+  return (
+    isRecord(value) &&
+    isRun(value.run) &&
+    (value.request === undefined || typeof value.request === 'string')
+  );
+}
+
+export function loadTests(storage: StorageLike | null): SavedTest[] {
+  if (!storage) {
+    return [];
+  }
+
+  try {
+    const raw = storage.getItem(TESTS_STORAGE_KEY);
+    if (!raw) {
+      return [];
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter(isSavedTest);
+  } catch {
+    return [];
+  }
+}
+
+export function saveTests(storage: StorageLike | null, tests: readonly SavedTest[]): void {
+  if (!storage) {
+    return;
+  }
+
+  try {
+    storage.setItem(TESTS_STORAGE_KEY, JSON.stringify(tests));
+  } catch {
+    // Storage can be unavailable (private mode, quota, security). Memory still works.
+  }
+}
+
 export function loadRuns(storage: StorageLike | null): Run[] {
   if (!storage) {
     return [];
@@ -106,11 +153,13 @@ function getBrowserStorage(): StorageLike | null {
  */
 export class RunStore {
   private runs: Run[];
+  private tests: SavedTest[];
   private readonly storage: StorageLike | null;
 
   constructor(storage: StorageLike | null = getBrowserStorage()) {
     this.storage = storage;
     this.runs = loadRuns(storage);
+    this.tests = loadTests(storage);
   }
 
   list(): Run[] {
@@ -129,8 +178,48 @@ export class RunStore {
     saveRuns(this.storage, this.runs);
   }
 
+  listTests(): SavedTest[] {
+    return this.tests.map((test) => ({
+      run: test.run,
+      ...(test.request !== undefined ? { request: test.request } : {}),
+    }));
+  }
+
+  isTestSaved(runId: string): boolean {
+    return this.tests.some((test) => test.run.id === runId);
+  }
+
+  getTest(runId: string): SavedTest | undefined {
+    return this.tests.find((test) => test.run.id === runId);
+  }
+
+  /**
+   * Add the Run to Saved tests, or update its stored snapshot/request.
+   * Passing `request` undefined keeps an existing request; an empty string clears it.
+   */
+  saveTest(run: Run, request?: string): SavedTest {
+    const existingIndex = this.tests.findIndex((test) => test.run.id === run.id);
+    const trimmed = request?.trim();
+    let entry: SavedTest;
+
+    if (existingIndex >= 0) {
+      const existingRequest = this.tests[existingIndex].request;
+      const nextRequest = request === undefined ? existingRequest : trimmed || undefined;
+      entry = { run, ...(nextRequest !== undefined ? { request: nextRequest } : {}) };
+      this.tests = this.tests.map((test, index) => (index === existingIndex ? entry : test));
+    } else {
+      entry = { run, ...(trimmed ? { request: trimmed } : {}) };
+      this.tests = [entry, ...this.tests];
+    }
+
+    saveTests(this.storage, this.tests);
+    return entry;
+  }
+
   clear(): void {
     this.runs = [];
+    this.tests = [];
     saveRuns(this.storage, this.runs);
+    saveTests(this.storage, this.tests);
   }
 }

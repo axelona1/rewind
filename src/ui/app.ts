@@ -3,13 +3,16 @@ import { STAGE_HEIGHT, STAGE_WIDTH } from '../render/stage';
 import { startGame, type GameHandle } from './game';
 import { createSidePanel } from './panels';
 import { RunStore } from './runStore';
-import { createTimeline } from './timeline';
+import { createTimeline, type TimelineHandle } from './timeline';
 
 let activeGame: GameHandle | null = null;
+let activeTimeline: TimelineHandle | null = null;
 
 export function mountApp(root: HTMLElement): void {
   activeGame?.destroy();
   activeGame = null;
+  activeTimeline?.destroy();
+  activeTimeline = null;
   root.replaceChildren();
 
   const runStore = new RunStore();
@@ -35,7 +38,7 @@ export function mountApp(root: HTMLElement): void {
 
   const status = document.createElement('span');
   status.className = 'pill';
-  status.textContent = 'P2 · Record & replay';
+  status.textContent = 'P3 · Death review';
 
   topbar.append(brand, status);
 
@@ -59,7 +62,13 @@ export function mountApp(root: HTMLElement): void {
   stageFrame.append(canvas);
   stageColumn.append(stageFrame);
 
+  const timeline = createTimeline({
+    onScrub: (frame) => activeGame?.scrubTo(frame),
+  });
+  activeTimeline = timeline;
+
   const sidePanel = createSidePanel(LEVEL, {
+    runStore,
     onRestart: () => activeGame?.restart(),
     onReplay: () => activeGame?.replayLast(),
     runs: runStore.list(),
@@ -67,18 +76,25 @@ export function mountApp(root: HTMLElement): void {
 
   workspace.append(stageColumn, sidePanel.element);
 
-  shell.append(topbar, workspace, createTimeline());
+  shell.append(topbar, workspace, timeline.element);
   root.append(shell);
 
   activeGame = startGame(canvas, {
     runStore,
     onRunsChanged: (runs) => sidePanel.setRuns(runs),
+    onDeathReview: (review) => {
+      timeline.setReview(review);
+      sidePanel.setDeathReview(review);
+    },
+    onScrub: (frame) => timeline.setScrub(frame),
   });
 
   if (import.meta.hot) {
     import.meta.hot.dispose(() => {
       activeGame?.destroy();
       activeGame = null;
+      activeTimeline?.destroy();
+      activeTimeline = null;
     });
   }
 }

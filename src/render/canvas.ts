@@ -18,9 +18,23 @@ export interface ReplayInfo {
   totalFrames: number;
 }
 
+export interface InspectInfo {
+  frame: number;
+  deathFrame: number;
+}
+
+export interface TrailPoint {
+  x: number;
+  y: number;
+}
+
 export interface RenderOptions {
   /** Present while the stage is showing a recorded Run replay. */
   replay?: ReplayInfo;
+  /** Present while scrubbing a dead Run on the death timeline. */
+  inspect?: InspectInfo;
+  /** Faint path of the player up to the inspected frame (player centers). */
+  trail?: readonly TrailPoint[];
 }
 
 /**
@@ -56,17 +70,23 @@ export function renderGame(
   drawSpotLabels(ctx, level, activeSpot?.id);
   drawTiles(ctx, level);
   drawGoal(ctx, level, state.status === 'won');
+  if (options.trail && options.trail.length > 1) {
+    drawTrail(ctx, options.trail);
+  }
   if (state.status !== 'dead') {
     drawPlayer(ctx, state);
   }
   drawDebugOverlay(ctx, state);
-  drawControlsHint(ctx, Boolean(options.replay));
+  drawControlsHint(ctx, options.replay ? 'replay' : options.inspect ? 'inspect' : 'live');
   if (options.replay) {
     drawReplayBadge(ctx, options.replay);
   }
+  if (options.inspect) {
+    drawInspectBadge(ctx, options.inspect);
+  }
 
   if (state.status !== 'running') {
-    drawBanner(ctx, state.status);
+    drawBanner(ctx, state.status, Boolean(options.inspect));
   }
 }
 
@@ -220,6 +240,43 @@ function drawGoal(ctx: CanvasRenderingContext2D, level: Level, reached: boolean)
   ctx.restore();
 }
 
+function drawTrail(ctx: CanvasRenderingContext2D, trail: readonly TrailPoint[]): void {
+  const lastIndex = trail.length - 1;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (let i = 1; i < trail.length; i += 1) {
+    const from = trail[i - 1];
+    const to = trail[i];
+    if (to.y > STAGE_HEIGHT + 40) {
+      break;
+    }
+    const progress = i / Math.max(1, lastIndex);
+    ctx.strokeStyle = `rgba(34, 211, 238, ${0.05 + progress * 0.2})`;
+    ctx.lineWidth = 1.4 + progress * 1.2;
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+  }
+
+  for (let i = 0; i < trail.length; i += 8) {
+    const point = trail[i];
+    if (point.y > STAGE_HEIGHT + 40) {
+      break;
+    }
+    const progress = i / Math.max(1, lastIndex);
+    ctx.fillStyle = `rgba(34, 211, 238, ${0.14 + progress * 0.32})`;
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
 function drawPlayer(ctx: CanvasRenderingContext2D, state: SimState): void {
   const { x, y } = state;
   const centerX = x + PLAYER_WIDTH / 2;
@@ -326,19 +383,23 @@ function drawDebugOverlay(ctx: CanvasRenderingContext2D, state: SimState): void 
   ctx.restore();
 }
 
-function drawControlsHint(ctx: CanvasRenderingContext2D, replaying: boolean): void {
+function drawControlsHint(
+  ctx: CanvasRenderingContext2D,
+  mode: 'live' | 'replay' | 'inspect',
+): void {
+  const text =
+    mode === 'replay'
+      ? 'P replay again   ·   R exit replay'
+      : mode === 'inspect'
+        ? '← → scrub   ·   R restart   ·   P replay'
+        : '← → move   ·   Z jump   ·   X dash   ·   R restart   ·   P replay';
+
   ctx.save();
   ctx.font = `600 11px ${FONT_UI}`;
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = 'rgba(214, 232, 240, 0.58)';
-  ctx.fillText(
-    replaying
-      ? 'P replay again   ·   R exit replay'
-      : '← → move   ·   Z jump   ·   X dash   ·   R restart   ·   P replay',
-    STAGE_WIDTH - 14,
-    24,
-  );
+  ctx.fillText(text, STAGE_WIDTH - 14, 24);
   ctx.restore();
 }
 
@@ -383,11 +444,60 @@ function drawReplayBadge(ctx: CanvasRenderingContext2D, replay: ReplayInfo): voi
   ctx.restore();
 }
 
-function drawBanner(ctx: CanvasRenderingContext2D, status: 'dead' | 'won'): void {
+function drawInspectBadge(ctx: CanvasRenderingContext2D, inspect: InspectInfo): void {
+  const label = 'DEATH REVIEW';
+  const frameText = `FRAME ${inspect.frame} / ${inspect.deathFrame}`;
+  const accent = '#22d3ee';
+
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+
+  ctx.font = `800 12px ${FONT_UI}`;
+  const labelWidth = ctx.measureText(label).width;
+  ctx.font = `600 12px ${FONT_MONO}`;
+  const frameWidth = ctx.measureText(frameText).width;
+
+  const gap = 12;
+  const paddingX = 14;
+  const height = 28;
+  const width = paddingX * 2 + labelWidth + gap + frameWidth;
+  const x = (STAGE_WIDTH - width) / 2;
+  const y = 12;
+
+  ctx.fillStyle = 'rgba(4, 14, 20, 0.86)';
+  ctx.strokeStyle = 'rgba(34, 211, 238, 0.65)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, height, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  const textY = y + height / 2 + 0.5;
+  ctx.font = `800 12px ${FONT_UI}`;
+  ctx.fillStyle = accent;
+  ctx.fillText(label, x + paddingX, textY);
+
+  ctx.font = `600 12px ${FONT_MONO}`;
+  ctx.fillStyle = '#d7eef5';
+  ctx.fillText(frameText, x + paddingX + labelWidth + gap, textY);
+
+  ctx.restore();
+}
+
+function drawBanner(
+  ctx: CanvasRenderingContext2D,
+  status: 'dead' | 'won',
+  inspecting = false,
+): void {
   const won = status === 'won';
   const accent = won ? '#5ef2b0' : '#ff7a6b';
   const title = won ? 'GOAL REACHED' : 'FELL INTO THE VOID';
-  const subtitle = won ? 'Press R to run it again' : 'Press R to restart from the start';
+  const subtitle = won
+    ? 'Press R to run it again'
+    : inspecting
+      ? 'Scrub the timeline or press R to restart'
+      : 'Press R to restart from the start';
 
   const width = 380;
   const height = 108;
