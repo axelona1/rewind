@@ -42,7 +42,7 @@ export function mountApp(root: HTMLElement): void {
 
   const status = document.createElement('span');
   status.className = 'pill';
-  status.textContent = 'P4 · Ghosts & metrics';
+  status.textContent = 'P5 · Nexus API';
 
   topbar.append(brand, status);
 
@@ -71,18 +71,22 @@ export function mountApp(root: HTMLElement): void {
   });
   activeTimeline = timeline;
 
-  const ghostDebug = createGhostDebug({
-    onResult: (metrics) => activeGame?.setGhostTrails(metrics),
-  });
-  activeGhostDebug = ghostDebug;
+  const debugHost = document.createElement('div');
 
   const sidePanel = createSidePanel(LEVEL, {
     runStore,
     onRestart: () => activeGame?.restart(),
     onReplay: () => activeGame?.replayLast(),
     runs: runStore.list(),
-    debugPanel: ghostDebug.element,
+    debugPanel: debugHost,
   });
+
+  const ghostDebug = createGhostDebug({
+    onResult: (metrics) => activeGame?.setGhostTrails(metrics),
+    onRouterTrace: (entry) => sidePanel.addRouterTrace(entry),
+  });
+  activeGhostDebug = ghostDebug;
+  debugHost.append(ghostDebug.element);
 
   workspace.append(stageColumn, sidePanel.element);
 

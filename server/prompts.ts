@@ -1,0 +1,100 @@
+import type { ChatMessage } from './fireworks';
+import type {
+  DiagnoseInput,
+  ParamSpec,
+  ProposeInput,
+  RefineInput,
+} from './schemas';
+
+function userJson(value: unknown): string {
+  return JSON.stringify(value, null, 2);
+}
+
+const DIAGNOSE_SYSTEM_PROMPT = `You are the diagnosis step of REWIND, a platformer game-feel tuning tool.
+Return ONLY a JSON object with this exact shape (no markdown, no prose):
+{"diagnosis": string, "feelTerms": string[]}
+
+Rules:
+- Base the diagnosis strictly on the supplied measuredFacts, eventSummary, spotId, cause and params. Never invent measurements.
+- diagnosis is a concise explanation in designer language of what happened and why it felt wrong.
+- feelTerms are short labels such as "floaty", "late jump", "unfair", "heavy".
+- Return JSON only.`;
+
+const PATCH_RULES = `Return ONLY a JSON object with this exact shape (no markdown, no prose):
+{
+  "patches": [
+    { "name": string, "changes": { "<paramName>": number }, "rationale": string },
+    { "name": string, "changes": { "<paramName>": number }, "rationale": string },
+    { "name": string, "changes": { "<paramName>": number }, "rationale": string }
+  ],
+  "contracts": [
+    {
+      "metric": "maxJumpHeight" | "successRate" | "timingWindow" | "timeToLand",
+      "spotId"?: "late-gap" | "long-gap" | "low-ceiling" | "dash-gap",
+      "persona"?: "novice" | "average" | "expert",
+      "op": ">=" | "<=" | "within" | "maxDrop",
+      "value": number,
+      "tolerance"?: number
+    }
+  ],
+  "patchNotes": string
+}
+
+Rules:
+- Propose exactly 3 distinct patches. Each patch must change at least one parameter from the supplied paramSchema. Never use a parameter name that is not in paramSchema.
+- Every changed value must be finite and strictly inside that parameter's [min, max] range. Parameters marked integer:true must be integers. Never clamp values; choose valid values.
+- contracts must contain at least one contract.
+- Contract metrics are limited to maxJumpHeight, successRate, timingWindow, timeToLand. Ops are limited to >=, <=, within, maxDrop.
+- successRate values are fractions from 0 to 1 (for example 0.8, not 80). maxDrop values are fractions from 0 to 1. "within" requires a tolerance >= 0. timingWindow is in frames, maxJumpHeight is in pixels, timeToLand is in frames.
+- Translate every plain-language constraint in the user's request into a contract. For example, "don't change jump height" requires a maxJumpHeight contract (prefer op "within" with a small tolerance around the baseline/default max jump height). Do not drop constraints.
+- Use the diagnosis, baselineMetrics, params and paramSchema to make targeted fixes that address the request without breaking other spots or personas.
+- patchNotes explains the tradeoffs in designer language, not code.
+- Return JSON only.`;
+
+const PROPOSE_SYSTEM_PROMPT = `You are the patch-proposal step of REWIND, a platformer game-feel tuning tool.
+${PATCH_RULES}`;
+
+const REFINE_SYSTEM_PROMPT = `You are the refinement step of REWIND, a platformer game-feel tuning tool.
+You receive the previous patches plus their simulation results (metrics per persona, failed contracts and regressions) and the current round.
+Propose 3 improved patches that fix failed contracts and regressions. Do not repeat a failing patch unchanged. Keep every constraint from the original request as a contract.
+${PATCH_RULES}`;
+
+export function buildDiagnoseMessages(input: DiagnoseInput): ChatMessage[] {
+  return [
+    { role: 'system', content: DIAGNOSE_SYSTEM_PROMPT },
+    { role: 'user', content: userJson(input) },
+  ];
+}
+
+export function buildProposeMessages(input: ProposeInput, paramSchema: ParamSpec[]): ChatMessage[] {
+  return [
+    { role: 'system', content: PROPOSE_SYSTEM_PROMPT },
+    {
+      role: 'user',
+      content: userJson({
+        request: input.request,
+        diagnosis: input.diagnosis,
+        spotId: input.spotId,
+        params: input.params,
+        paramSchema,
+        baselineMetrics: input.baselineMetrics,
+      }),
+    },
+  ];
+}
+
+export function buildRefineMessages(input: RefineInput, paramSchema: ParamSpec[]): ChatMessage[] {
+  return [
+    { role: 'system', content: REFINE_SYSTEM_PROMPT },
+    {
+      role: 'user',
+      content: userJson({
+        request: input.request,
+        round: input.round,
+        previousPatches: input.previousPatches,
+        results: input.results,
+        paramSchema,
+      }),
+    },
+  ];
+}

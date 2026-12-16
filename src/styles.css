@@ -279,6 +279,88 @@ body {
   outline-offset: 2px;
 }
 
+/* --- Router trace ------------------------------------------------------- */
+.router-trace {
+  padding: 7px 9px;
+  border: 1px solid rgba(148, 197, 214, 0.14);
+  border-radius: 9px;
+  background: rgba(148, 197, 214, 0.03);
+}
+
+.router-trace__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.router-trace__head h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.router-trace__count {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.router-trace__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.router-trace__empty {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.router-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid rgba(148, 197, 214, 0.1);
+  border-radius: 6px;
+  background: rgba(5, 10, 16, 0.45);
+}
+
+.router-row__step {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(34, 211, 238, 0.12);
+  color: var(--cyan);
+  font-family: 'Consolas', 'Cascadia Mono', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.router-row__model {
+  overflow: hidden;
+  color: var(--text);
+  font-family: 'Consolas', 'Cascadia Mono', monospace;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.router-row__latency {
+  color: var(--muted);
+  font-family: 'Consolas', 'Cascadia Mono', monospace;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
 /* --- Temporary ghost debug panel ---------------------------------------- */
 .ghost-debug {
   padding: 7px 9px;
@@ -388,6 +470,114 @@ body {
 
 .ghost-debug__meta:empty {
   display: none;
+}
+
+.ghost-debug__meta--success {
+  color: var(--mint);
+}
+
+.ghost-debug__meta--error {
+  color: var(--coral);
+}
+
+.ghost-debug__nexus {
+  margin-top: 2px;
+  border-color: rgba(245, 196, 81, 0.45);
+  color: var(--amber);
+}
+
+.ghost-debug__nexus:not(:disabled):hover {
+  background: rgba(245, 196, 81, 0.1);
+}
+
+.nexus-result {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 197, 214, 0.12);
+}
+
+.nexus-result[hidden] {
+  display: none;
+}
+
+.nexus-section-title {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.nexus-patch {
+  padding: 6px 7px;
+  border: 1px solid rgba(148, 197, 214, 0.12);
+  border-radius: 7px;
+  background: rgba(5, 10, 16, 0.45);
+}
+
+.nexus-patch__name {
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.nexus-patch__changes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.nexus-change {
+  padding: 2px 5px;
+  border: 1px solid rgba(94, 242, 176, 0.25);
+  border-radius: 4px;
+  background: rgba(94, 242, 176, 0.07);
+  color: #c9f5fc;
+  font-family: 'Consolas', 'Cascadia Mono', monospace;
+  font-size: 9.5px;
+}
+
+.nexus-change b {
+  color: var(--mint);
+  font-weight: 700;
+}
+
+.nexus-patch__rationale {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.nexus-contracts {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nexus-contract {
+  padding: 3px 6px;
+  border-left: 2px solid var(--amber);
+  background: rgba(245, 196, 81, 0.06);
+  color: #ffe7b4;
+  font-family: 'Consolas', 'Cascadia Mono', monospace;
+  font-size: 9.5px;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.nexus-notes {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.45;
 }
 
 /* --- Death Inspector ----------------------------------------------------- */

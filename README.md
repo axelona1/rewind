@@ -4,7 +4,7 @@
 
 REWIND is a web tool for tuning platformer game feel. Describe how a jump should feel, and a fast AI loop adjusts the mechanics, replays your exact inputs and proves the fix with hundreds of simulated players.
 
-The project is currently at **P4: headless ghost simulation and metrics**. The Nexus fix loop is not implemented yet. See [`SPEC.md`](./SPEC.md) for the full product spec (in Spanish).
+The project is currently at **P5: Fireworks Nexus Auto API endpoints**. The full fix loop in the UI is not wired yet; the temporary Ghost debug panel has a working **Nexus check**. See [`SPEC.md`](./SPEC.md) for the full product spec (in Spanish).
 
 ## Requirements
 
@@ -44,8 +44,9 @@ src/
   render/   stateless Canvas 2D drawing, overlays, path trail, ghost trails
   ui/       DOM shell, Inspector, scrub timeline, ghost debug, input loop, RunStore
   sim/      spot trials, seeded personas/PRNG, ghost runs, Web Worker pool + fallback
-server/     small Node endpoints
+server/     Node API handlers, Fireworks client, zod schemas, prompts, dev middleware
 api/        Vercel Functions entrypoints (re-export from server/)
+vite.config.ts  mounts the same API handlers as middleware under /api for npm run dev
 ```
 
 ### Engine notes
@@ -85,6 +86,17 @@ api/        Vercel Functions entrypoints (re-export from server/)
 - `runGhostBatch(requests, options)` runs N ghosts × K param candidates across a 2–4 worker pool (`src/sim/ghost.worker.ts`) and falls back to the main thread if workers are unavailable or fail. Specs are sampled on the main thread and merged by index, so metrics are identical regardless of worker scheduling.
 - The Ghost debug panel uses a fixed seed (`20261216`) and 300 ghosts; in headless Chrome the full run takes about 130–170 ms including worker startup.
 
+### Nexus Auto API
+
+- Server-side key only: copy `.env.example` to `.env` and set `FIREWORKS_API_KEY`. The key is read from `.env` by Vite's dev middleware or from the Vercel environment; it is never sent to the browser, logged, or committed. `.env` stays in `.gitignore`.
+- `npm run dev` serves `/api/health`, `/api/diagnose`, `/api/propose` and `/api/refine` through Vite middleware that calls the same handlers as the Vercel functions in `api/`.
+- Upstream call: `POST https://api.fireworks.ai/inference/v1/chat/completions` with `model: "auto"` and a 20 s total timeout (including retries and fallbacks).
+- JSON only: tries `response_format: { type: "json_object" }`; if the API rejects it, falls back to extracting the JSON object from text (including fenced blocks).
+- Zod validation rejects out-of-range values, unknown params/metrics/ops, wrong patch counts, bad contracts and missing plain-language constraints (e.g. “don't change jump height” requires a `maxJumpHeight` contract). Values are never clamped. On invalid output the model is retried once with the validation error included; then the endpoint returns a clear 502.
+- Endpoints (POST JSON): `/api/diagnose` → `{ diagnosis, feelTerms }`; `/api/propose` → `{ patches (exactly 3), contracts, patchNotes }`; `/api/refine` → same shape as propose. Every success also returns `{ servedModel, latencyMs, promptTokens, completionTokens }`.
+- UI: the temporary Ghost debug panel has a **Nexus check** button that calls `/api/propose` with the late-gap sample and shows the 3 patches, contracts, served model, latency and tokens. Each call adds a row to the **Router trace** at the top of the Inspector (`step`, served model, latency in ms).
+- Tests in `server/nexus.test.ts` use zod samples and mocked fetch only — no network calls.
+
 ## Status
 
 - [x] P0 · Project scaffold and 960x540 canvas shell
@@ -92,7 +104,7 @@ api/        Vercel Functions entrypoints (re-export from server/)
 - [x] P2 · Recording, replay and determinism tests
 - [x] P3 · Death screen, scrub timeline and saved tests
 - [x] P4 · Headless ghost trials, personas, worker pool and debug panel
-- [ ] P5 · Nexus API
+- [x] P5 · Fireworks Nexus Auto API, validation, Nexus check and Router trace
 - [ ] P6 · Full loop and before/after replay
 - [ ] P7 · Regression and results
 - [ ] P8 · Art and interface

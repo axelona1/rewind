@@ -12,10 +12,19 @@ export interface SidePanelOptions {
   debugPanel?: HTMLElement;
 }
 
+export interface RouterTraceEntry {
+  step: string;
+  servedModel: string;
+  latencyMs: number;
+  promptTokens?: number;
+  completionTokens?: number;
+}
+
 export interface SidePanelHandle {
   element: HTMLElement;
   setRuns(runs: readonly Run[]): void;
   setDeathReview(review: DeathReview | null): void;
+  addRouterTrace(entry: RouterTraceEntry): void;
 }
 
 const CONTROLS: ReadonlyArray<{ keys: string; action: string; hint?: string }> = [
@@ -225,6 +234,35 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
   testsSection.append(testsHead, testsList);
   deathView.append(summary, form, testsSection);
 
+  // --- Router trace (always at the top of the Inspector) ------------------
+  const routerSection = document.createElement('section');
+  routerSection.className = 'router-trace';
+  routerSection.dataset.role = 'router-trace';
+  routerSection.setAttribute('aria-label', 'Router trace');
+
+  const routerHead = document.createElement('div');
+  routerHead.className = 'router-trace__head';
+
+  const routerTitle = document.createElement('h2');
+  routerTitle.textContent = 'Router trace';
+
+  const routerCount = document.createElement('span');
+  routerCount.className = 'router-trace__count';
+  routerCount.textContent = '0 calls';
+
+  routerHead.append(routerTitle, routerCount);
+
+  const routerList = document.createElement('ol');
+  routerList.className = 'router-trace__list';
+
+  const routerEmpty = document.createElement('li');
+  routerEmpty.className = 'router-trace__empty';
+  routerEmpty.textContent = 'No Nexus calls yet.';
+  routerList.append(routerEmpty);
+
+  routerSection.append(routerHead, routerList);
+
+  body.append(routerSection);
   if (options.debugPanel) {
     body.append(options.debugPanel);
   }
@@ -404,8 +442,44 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     showFeedback('AI fix coming soon — request saved with this run.', 'success');
   });
 
+  let routerCalls = 0;
+
+  function addRouterTrace(entry: RouterTraceEntry): void {
+    routerCalls += 1;
+    if (routerCalls === 1) {
+      routerList.replaceChildren();
+    }
+
+    const row = document.createElement('li');
+    row.className = 'router-row';
+    row.dataset.step = entry.step;
+    row.dataset.model = entry.servedModel;
+    row.dataset.latency = String(Math.round(entry.latencyMs));
+
+    const step = document.createElement('span');
+    step.className = 'router-row__step';
+    step.textContent = entry.step;
+
+    const model = document.createElement('span');
+    model.className = 'router-row__model';
+    model.textContent = entry.servedModel;
+
+    const latency = document.createElement('span');
+    latency.className = 'router-row__latency';
+    latency.textContent = `${Math.round(entry.latencyMs)} ms`;
+
+    row.title = `${entry.step} · ${entry.servedModel} · ${Math.round(entry.latencyMs)} ms${
+      entry.promptTokens !== undefined || entry.completionTokens !== undefined
+        ? ` · tokens ${entry.promptTokens ?? 0} in / ${entry.completionTokens ?? 0} out`
+        : ''
+    }`;
+    row.append(step, model, latency);
+    routerList.append(row);
+    routerCount.textContent = `${routerCalls} call${routerCalls === 1 ? '' : 's'}`;
+  }
+
   setRuns(options.runs ?? []);
   setDeathReview(null);
 
-  return { element: panel, setRuns, setDeathReview };
+  return { element: panel, setRuns, setDeathReview, addRouterTrace };
 }
