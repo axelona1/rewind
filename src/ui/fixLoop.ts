@@ -13,6 +13,7 @@ import {
 } from '../sim/evaluate';
 import { runGhostBatch, runRunGhostBatch } from '../sim/ghostPool';
 import { PERSONA_IDS, type PersonaId } from '../sim/personas';
+import { replayRealPlayerDeaths } from '../sim/realPlayers';
 import { resolvePatchTune } from '../sim/tune';
 import {
   summarizeRegression,
@@ -112,12 +113,15 @@ function findDeathSpot(run: Run): SpotId | null {
 function buildRegressionTests(tests: readonly SavedTest[]): RegressionTestSpec[] {
   return tests.map((test, index) => {
     const spotId = findDeathSpot(test.run);
+    const origin = test.origin === 'real' ? 'real' : 'synthetic';
     const suffix = spotId ? ` · ${spotId}` : ' · goal run';
+    const originTag = origin === 'real' ? ' · REAL' : '';
     return {
       id: test.run.id,
-      label: `Test ${tests.length - index}${suffix}`,
+      label: `Test ${tests.length - index}${originTag}${suffix}`,
       spotId,
       run: test.run,
+      origin,
     };
   });
 }
@@ -270,6 +274,7 @@ function toRefineResult(evaluation: PatchEvaluation, patchIndex: number): unknow
       replayAfter: regression.replayAfter,
       drop: regression.drop,
       targetSpot: regression.targetSpot,
+      origin: regression.origin,
       message: regression.message,
     })),
     failedRegressions: evaluation.regressions
@@ -819,6 +824,12 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
       }));
       const aiTotalMs = Math.max(0, Math.min(elapsedMs, aiMs));
       const simTotalMs = Math.max(0, elapsedMs - aiTotalMs);
+      const realPlayers = replayRealPlayerDeaths(
+        options.runStore.listTests(),
+        deathSpotId,
+        beforeParams,
+        evaluation.params,
+      );
 
       return {
         run: runData,
@@ -840,6 +851,7 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         changeSize: evaluation.changeSize,
         tune: evaluation.tune,
         afterVerdict,
+        realPlayers,
         rounds: roundsCount,
         simulations,
         elapsedMs,

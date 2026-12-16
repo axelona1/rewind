@@ -54,6 +54,7 @@ export interface SidePanelHandle {
   setAccessNotice(visible: boolean): void;
   setScrubFrame(frame: number): void;
   setRewindAfterParams(params: MechanicsParams | null, patchName?: string): void;
+  refreshSavedTests(): void;
 }
 
 const CONTROLS: ReadonlyArray<{ keys: string; action: string; hint?: string }> = [
@@ -764,6 +765,7 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
       }
       item.dataset.status = regression.passed ? 'pass' : 'fail';
       item.dataset.targetSpot = String(regression.targetSpot);
+      item.dataset.origin = regression.origin;
 
       const statusEl = document.createElement('span');
       statusEl.className = 'fix-regression__status';
@@ -772,6 +774,10 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
         : regression.passed
           ? 'PASS'
           : 'FAIL';
+      const originEl = document.createElement('span');
+      originEl.className = `origin-badge origin-badge--${regression.origin}`;
+      originEl.dataset.role = 'test-origin';
+      originEl.textContent = regression.origin === 'real' ? 'REAL' : 'SYNTHETIC';
       const testEl = document.createElement('span');
       testEl.className = 'fix-regression__test';
       testEl.textContent = regression.label;
@@ -781,13 +787,13 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
       const detailEl = document.createElement('span');
       detailEl.className = 'fix-regression__detail';
       detailEl.textContent =
-        `replay ghosts ${(regression.replayBefore * 100).toFixed(1)}% → ${(
+        `synthetic ghosts replay ${(regression.replayBefore * 100).toFixed(1)}% → ${(
           regression.replayAfter * 100
         ).toFixed(1)}% · exact inputs ${regression.exactBefore ? 'cleared' : 'fell'} → ${
           regression.exactAfter ? 'cleared' : 'fell'
         }`;
 
-      item.append(statusEl, testEl, messageEl, detailEl);
+      item.append(statusEl, originEl, testEl, messageEl, detailEl);
       list.append(item);
     }
 
@@ -969,6 +975,39 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     }
     contractsBlock.append(contractsTitle, contractsList);
 
+    // Real players: deterministic replay of imported human deaths, kept
+    // separate from the synthetic ghost metrics.
+    const realBlock = document.createElement('div');
+    realBlock.className = 'fix-block fix-real-players';
+    realBlock.dataset.role = 'real-players-result';
+    realBlock.dataset.spotId = outcome.realPlayers.spotId;
+    realBlock.dataset.total = String(outcome.realPlayers.total);
+    realBlock.dataset.beforeCleared = String(outcome.realPlayers.beforeCleared);
+    realBlock.dataset.afterCleared = String(outcome.realPlayers.afterCleared);
+    const realTitle = document.createElement('h3');
+    realTitle.textContent = 'Real players (recorded deaths)';
+    const realNote = document.createElement('p');
+    realNote.className = 'panel__note';
+    realNote.textContent = 'Real human runs, replayed once each with their exact inputs — not sampled.';
+    realBlock.append(realTitle, realNote);
+    if (outcome.realPlayers.total > 0) {
+      const realMessage = document.createElement('p');
+      realMessage.className = 'fix-real-players__message';
+      realMessage.dataset.role = 'real-players-message';
+      realMessage.textContent = outcome.realPlayers.message;
+      const realBefore = document.createElement('p');
+      realBefore.className = 'panel__note';
+      realBefore.dataset.role = 'real-players-before';
+      realBefore.textContent = `Before the patch: ${outcome.realPlayers.beforeCleared} of ${outcome.realPlayers.total} cleared with the old rules.`;
+      realBlock.append(realMessage, realBefore);
+    } else {
+      const empty = document.createElement('p');
+      empty.className = 'panel__note';
+      empty.dataset.role = 'real-players-empty';
+      empty.textContent = `No real deaths at ${outcome.realPlayers.spotId} imported as tests yet — import them from the Real players panel.`;
+      realBlock.append(empty);
+    }
+
     // Regression: every saved test, pass/fail, for every candidate patch.
     const regressionBlock = document.createElement('div');
     regressionBlock.className = 'fix-block';
@@ -1071,7 +1110,14 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     resultsBlock.dataset.role = 'fix-results';
     resultsBlock.append(status, actions, applied);
 
-    section.append(diagnosisBlock, patchBlock, contractsBlock, regressionBlock, resultsBlock);
+    section.append(
+      diagnosisBlock,
+      patchBlock,
+      contractsBlock,
+      realBlock,
+      regressionBlock,
+      resultsBlock,
+    );
     fixResultHost.append(section);
 
     // Bring the diagnosis, patch, contracts and regression into view below the pinned top.
@@ -1111,12 +1157,20 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
       item.className = 'saved-test';
       item.dataset.runId = test.run.id;
 
+      const origin = test.origin === 'real' ? 'real' : 'synthetic';
+      item.dataset.origin = origin;
+
       const meta = document.createElement('div');
       meta.className = 'saved-test__meta';
 
       const name = document.createElement('span');
       name.className = 'saved-test__name';
       name.textContent = `Test ${tests.length - index}`;
+
+      const originBadge = document.createElement('span');
+      originBadge.className = `origin-badge origin-badge--${origin}`;
+      originBadge.dataset.role = 'saved-test-origin';
+      originBadge.textContent = origin === 'real' ? 'REAL' : 'SYNTHETIC';
 
       const detail = document.createElement('span');
       detail.className = 'saved-test__detail';
@@ -1126,7 +1180,7 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
           ? `${test.run.deathSpotId ?? 'unknown spot'} · frame ${runEndFrame(test.run)}${branchNote}`
           : `goal · frame ${runEndFrame(test.run)}${branchNote}`;
 
-      meta.append(name, detail);
+      meta.append(name, originBadge, detail);
       item.append(meta);
 
       if (test.request) {
@@ -1373,5 +1427,10 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     setAccessNotice,
     setScrubFrame,
     setRewindAfterParams,
+    refreshSavedTests(): void {
+      renderSavedTests();
+      updateSaveButton();
+      updateSaveLatestButton();
+    },
   };
 }

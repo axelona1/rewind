@@ -1,4 +1,5 @@
 import { MECHANICS_PARAM_KEYS, type Run, type SimEvent, type SimState } from '../engine';
+import type { TestOrigin } from '../sim/realPlayers';
 
 export const RUNS_STORAGE_KEY = 'rewind.runs.v1';
 export const TESTS_STORAGE_KEY = 'rewind.tests.v1';
@@ -13,6 +14,12 @@ export interface StorageLike {
 export interface SavedTest {
   run: Run;
   request?: string;
+  /** 'real' marks an imported human playtest death; absent or 'synthetic' is local/synthetic. */
+  origin?: TestOrigin;
+}
+
+export function savedTestOrigin(test: SavedTest): TestOrigin {
+  return test.origin === 'real' ? 'real' : 'synthetic';
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -121,7 +128,8 @@ export function isSavedTest(value: unknown): value is SavedTest {
   return (
     isRecord(value) &&
     isRun(value.run) &&
-    (value.request === undefined || typeof value.request === 'string')
+    (value.request === undefined || typeof value.request === 'string') &&
+    (value.origin === undefined || value.origin === 'real' || value.origin === 'synthetic')
   );
 }
 
@@ -235,6 +243,7 @@ export class RunStore {
     return this.tests.map((test) => ({
       run: test.run,
       ...(test.request !== undefined ? { request: test.request } : {}),
+      ...(test.origin !== undefined ? { origin: test.origin } : {}),
     }));
   }
 
@@ -250,23 +259,38 @@ export class RunStore {
    * Add the Run to Saved tests, or update its stored snapshot/request.
    * Passing `request` undefined keeps an existing request; an empty string clears it.
    */
-  saveTest(run: Run, request?: string): SavedTest {
+  saveTest(run: Run, request?: string, origin?: TestOrigin): SavedTest {
     const existingIndex = this.tests.findIndex((test) => test.run.id === run.id);
     const trimmed = request?.trim();
     let entry: SavedTest;
 
     if (existingIndex >= 0) {
-      const existingRequest = this.tests[existingIndex].request;
+      const existing = this.tests[existingIndex];
+      const existingRequest = existing.request;
       const nextRequest = request === undefined ? existingRequest : trimmed || undefined;
-      entry = { run, ...(nextRequest !== undefined ? { request: nextRequest } : {}) };
+      const nextOrigin = origin ?? existing.origin ?? 'synthetic';
+      entry = {
+        run,
+        ...(nextRequest !== undefined ? { request: nextRequest } : {}),
+        origin: nextOrigin,
+      };
       this.tests = this.tests.map((test, index) => (index === existingIndex ? entry : test));
     } else {
-      entry = { run, ...(trimmed ? { request: trimmed } : {}) };
+      entry = {
+        run,
+        ...(trimmed ? { request: trimmed } : {}),
+        origin: origin ?? 'synthetic',
+      };
       this.tests = [entry, ...this.tests];
     }
 
     saveTests(this.storage, this.tests);
     return entry;
+  }
+
+  /** Import a real human death run as a regression test marked "real". */
+  saveRealTest(run: Run, request?: string): SavedTest {
+    return this.saveTest(run, request ?? 'Real playtest death', 'real');
   }
 
   clear(): void {

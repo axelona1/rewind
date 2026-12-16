@@ -230,6 +230,38 @@ describe('RunStore', () => {
     expect(loadRuns(bad)).toEqual([]);
   });
 
+  it('marks imported real deaths as origin real and keeps them distinct from synthetic tests', () => {
+    const storage = new MemoryStorage();
+    const store = new RunStore(storage);
+    const realDeath = makeRun('real-death-1', 'died');
+    const syntheticDeath = makeRun('synthetic-death-1', 'died');
+
+    store.saveRealTest(realDeath, 'Real playtest death at late-gap');
+    store.saveTest(syntheticDeath, 'local test');
+
+    const tests = store.listTests();
+    expect(tests).toHaveLength(2);
+    expect(tests[0].origin).toBe('synthetic');
+    expect(tests[1].origin).toBe('real');
+    expect(tests[1].request).toBe('Real playtest death at late-gap');
+
+    const reloaded = new RunStore(storage);
+    expect(reloaded.getTest('real-death-1')?.origin).toBe('real');
+    expect(reloaded.getTest('synthetic-death-1')?.origin).toBe('synthetic');
+
+    // Updating the real test's request keeps its real origin unless explicitly changed.
+    reloaded.saveTest(realDeath, 'still real');
+    expect(reloaded.getTest('real-death-1')?.origin).toBe('real');
+
+    // Invalid origin values are ignored on load.
+    const bad = new MemoryStorage();
+    bad.setItem(
+      TESTS_STORAGE_KEY,
+      JSON.stringify([{ run: realDeath, origin: 'robot' }, { run: syntheticDeath, origin: 'real' }]),
+    );
+    expect(loadTests(bad).map((test) => test.run.id)).toEqual(['synthetic-death-1']);
+  });
+
   it('keeps saved tests in memory when storage throws', () => {
     const throwing: StorageLike = {
       getItem() {

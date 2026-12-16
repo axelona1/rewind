@@ -88,6 +88,57 @@ export function createRateLimiter(options: RateLimiterOptions = {}): RateLimiter
 
 export const defaultRateLimiter = createRateLimiter();
 
+export const RUN_RATE_LIMIT_MAX = 60;
+export const RUN_RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
+
+export interface CounterRateLimiter {
+  check(ip: string, now?: number): RateLimitResult;
+}
+
+interface CounterRateLimiterOptions {
+  max?: number;
+  windowMs?: number;
+}
+
+/**
+ * Sliding-window per-IP limiter for playtest run submissions. Counts every
+ * request. The IP is only used as an in-memory bucket key and is never stored.
+ */
+export function createCounterRateLimiter(
+  options: CounterRateLimiterOptions = {},
+): CounterRateLimiter {
+  const max = options.max ?? RUN_RATE_LIMIT_MAX;
+  const windowMs = options.windowMs ?? RUN_RATE_LIMIT_WINDOW_MS;
+  const buckets = new Map<string, number[]>();
+
+  return {
+    check(ip: string, now: number = Date.now()): RateLimitResult {
+      const timestamps = (buckets.get(ip) ?? []).filter((timestamp) => now - timestamp < windowMs);
+      if (timestamps.length >= max) {
+        buckets.set(ip, timestamps);
+        const oldest = timestamps[0] ?? now;
+        const retryAfterMs = Math.max(0, oldest + windowMs - now);
+        return {
+          allowed: false,
+          limit: max,
+          remaining: 0,
+          retryAfterSec: Math.max(1, Math.ceil(retryAfterMs / 1000)),
+        };
+      }
+      timestamps.push(now);
+      buckets.set(ip, timestamps);
+      return {
+        allowed: true,
+        limit: max,
+        remaining: Math.max(0, max - timestamps.length),
+        retryAfterSec: 0,
+      };
+    },
+  };
+}
+
+export const defaultRunRateLimiter = createCounterRateLimiter();
+
 export function getClientIp(request: Request): string {
   const forwarded = request.headers.get('x-forwarded-for');
   if (forwarded) {

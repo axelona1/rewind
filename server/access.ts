@@ -14,7 +14,7 @@ export function getDemoAccessCode(
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function constantTimeEqual(left: string, right: string): boolean {
+export function constantTimeEqual(left: string, right: string): boolean {
   const leftBytes = new TextEncoder().encode(left);
   const rightBytes = new TextEncoder().encode(right);
   let diff = leftBytes.length ^ rightBytes.length;
@@ -45,6 +45,33 @@ export function checkAccessCode(
   if (!provided || !constantTimeEqual(provided, expected)) {
     return Response.json(
       { error: ACCESS_MESSAGE, code: ACCESS_REQUIRED_CODE },
+      { status: 401 },
+    );
+  }
+
+  return null;
+}
+
+/**
+ * Playtest runs use a separate code (PLAYTEST_CODE) sent in X-Playtest-Code.
+ * Never log or return either code.
+ */
+export function checkPlaytestCode(
+  request: Request,
+  env: Record<string, string | undefined> = process.env,
+): Response | null {
+  const expected = env.PLAYTEST_CODE?.trim();
+  if (!expected) {
+    return Response.json(
+      { error: 'PLAYTEST_CODE is not configured on the server.' },
+      { status: 500 },
+    );
+  }
+
+  const provided = request.headers.get('x-playtest-code')?.trim() ?? '';
+  if (!provided || !constantTimeEqual(provided, expected)) {
+    return Response.json(
+      { error: 'Invalid or missing playtest code.', code: 'PLAYTEST_CODE_REQUIRED' },
       { status: 401 },
     );
   }

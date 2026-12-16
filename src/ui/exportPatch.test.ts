@@ -69,6 +69,7 @@ function makeOutcome(): FixOutcome {
         drop: 0,
         passed: true,
         targetSpot: false,
+        origin: 'synthetic',
         message: 'late-gap: 10.0% → 50.0%',
       },
     ],
@@ -95,6 +96,14 @@ function makeOutcome(): FixOutcome {
       jumpLateFrames: 2,
       averageGhostSuccess: afterMetrics.average.successRate,
     }),
+    realPlayers: {
+      spotId: 'late-gap',
+      total: 0,
+      beforeCleared: 0,
+      afterCleared: 0,
+      runs: [],
+      message: 'Real players: 0 of 0 recorded deaths at late-gap now clear with the new rules',
+    },
     rounds: 1,
     simulations: 1200,
     elapsedMs: 1234,
@@ -126,6 +135,10 @@ describe('patch JSON export', () => {
     );
     expect(payload.regressionTests[0].message).toMatch(/late-gap/);
     expect(payload.afterVerdict.success).toBe(true);
+    expect(payload.metrics.source).toBe('synthetic ghosts');
+    expect(payload.realPlayers.source).toBe('real recorded deaths');
+    expect(payload.realPlayers.total).toBe(0);
+    expect(payload.regressionTests[0].origin).toBe('synthetic');
     expect(payload.loop.rounds).toBe(1);
 
     // Must be plain JSON-serializable.

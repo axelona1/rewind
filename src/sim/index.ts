@@ -57,6 +57,15 @@ export {
   type RunDeathHeatmapOptions,
 } from './heatmap';
 export {
+  deathSpotForRun,
+  realDeathsAtSpot,
+  replayRealPlayerDeaths,
+  type OriginTaggedRun,
+  type RealDeathReplay,
+  type RealDeathSummary,
+  type TestOrigin,
+} from './realPlayers';
+export {
   REGRESSION_DROP_LIMIT,
   summarizeRegression,
   type RegressionCheck,

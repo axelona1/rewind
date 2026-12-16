@@ -8,6 +8,8 @@ import { startGame, type GameHandle, type RewindRules } from './game';
 import { createGhostDebug, type GhostDebugHandle } from './ghostDebug';
 import { createSidePanel } from './panels';
 import { loadCurrentParams, saveCurrentParams } from './paramsStore';
+import { capturePlaytestCodeFromUrl, mountPlaytest, type PlaytestHandle } from './playtestMode';
+import { createRealPlayersDialog } from './realPlayers';
 import { RunStore } from './runStore';
 import { createSplitSummary } from './splitSummary';
 import { createTimeline, type TimelineHandle } from './timeline';
@@ -17,6 +19,7 @@ let activeGame: GameHandle | null = null;
 let activeTimeline: TimelineHandle | null = null;
 let activeGhostDebug: GhostDebugHandle | null = null;
 let activeFixLoop: FixLoopHandle | null = null;
+let activePlaytest: PlaytestHandle | null = null;
 
 export function mountApp(root: HTMLElement): void {
   activeGame?.destroy();
@@ -27,7 +30,15 @@ export function mountApp(root: HTMLElement): void {
   activeGhostDebug = null;
   activeFixLoop?.destroy();
   activeFixLoop = null;
+  activePlaytest?.destroy();
+  activePlaytest = null;
   root.replaceChildren();
+
+  const playtestCode = capturePlaytestCodeFromUrl();
+  if (playtestCode) {
+    activePlaytest = mountPlaytest(root, playtestCode);
+    return;
+  }
   captureAccessCodeFromUrl();
 
   const runStore = new RunStore();
@@ -242,7 +253,19 @@ export function mountApp(root: HTMLElement): void {
   aboutButton.textContent = 'About';
   aboutButton.addEventListener('click', () => about.open());
 
-  topActions.append(status, demoMenu, aboutButton, devToggle);
+  const realPlayers = createRealPlayersDialog({
+    runStore,
+    onTestsChanged: () => sidePanel.refreshSavedTests(),
+  });
+  const realPlayersButton = document.createElement('button');
+  realPlayersButton.type = 'button';
+  realPlayersButton.className = 'topbar-button';
+  realPlayersButton.dataset.action = 'open-real-players';
+  realPlayersButton.textContent = 'Real players';
+  realPlayersButton.title = 'Real human runs from playtest links (separate from synthetic ghosts)';
+  realPlayersButton.addEventListener('click', () => realPlayers.open());
+
+  topActions.append(status, demoMenu, realPlayersButton, aboutButton, devToggle);
 
   const ghostDebug = createGhostDebug({
     onResult: (metrics) => activeGame?.setGhostTrails(metrics),
@@ -261,7 +284,7 @@ export function mountApp(root: HTMLElement): void {
 
   workspace.append(stageColumn, sidePanel.element);
 
-  shell.append(topbar, workspace, timeline.element, about.element);
+  shell.append(topbar, workspace, timeline.element, about.element, realPlayers.element);
   root.append(shell);
 
   activeGame = startGame(canvas, {
@@ -306,6 +329,8 @@ export function mountApp(root: HTMLElement): void {
       activeGhostDebug = null;
       activeFixLoop?.destroy();
       activeFixLoop = null;
+      activePlaytest?.destroy();
+      activePlaytest = null;
     });
   }
 }

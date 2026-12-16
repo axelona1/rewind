@@ -67,6 +67,8 @@ export interface RegressionCheck {
   passed: boolean;
   /** True when this saved test is on the death spot the request targets (judged by contracts only). */
   targetSpot: boolean;
+  /** 'real' for an imported human death, 'synthetic' for local/synthetic saved runs. */
+  origin: 'real' | 'synthetic';
   message: string;
 }
 

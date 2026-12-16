@@ -1,5 +1,6 @@
 import type { Run, SpotId } from '../engine';
 import { formatPercent, type RegressionCheck } from './evaluate';
+import type { TestOrigin } from './realPlayers';
 
 /**
  * A saved Run used as a regression test: every patch must keep its spot and its
@@ -12,6 +13,7 @@ export interface RegressionTestSpec {
   label: string;
   spotId: SpotId | null;
   run: Run;
+  origin?: TestOrigin;
 }
 
 export type { RegressionCheck };
@@ -93,6 +95,7 @@ export function summarizeRegression(input: RegressionInput): RegressionCheck {
     drop,
     passed,
     targetSpot,
+    origin: test.origin === 'real' ? 'real' : 'synthetic',
     message,
   };
 }

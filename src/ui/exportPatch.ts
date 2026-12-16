@@ -54,6 +54,7 @@ export interface PatchExport {
     testId: string;
     label: string;
     spotId: string | null;
+    origin: 'real' | 'synthetic';
     passed: boolean;
     spotBefore: number | null;
     spotAfter: number | null;
@@ -67,6 +68,7 @@ export interface PatchExport {
   }>;
   metrics: {
     spotId: string;
+    source: 'synthetic ghosts';
     personas: Record<
       string,
       {
@@ -74,6 +76,15 @@ export interface PatchExport {
         after: { successRate: number; timingWindow: number; maxJumpHeight: number };
       }
     >;
+  };
+  realPlayers: {
+    source: 'real recorded deaths';
+    spotId: string;
+    total: number;
+    beforeCleared: number;
+    afterCleared: number;
+    message: string;
+    runs: Array<{ runId: string; clearedBefore: boolean; clearedAfter: boolean }>;
   };
   afterVerdict: {
     success: boolean;
@@ -172,6 +183,7 @@ export function buildPatchExport(outcome: FixOutcome): PatchExport {
       testId: regression.testId,
       label: regression.label,
       spotId: regression.spotId,
+      origin: regression.origin,
       passed: regression.passed,
       spotBefore: regression.spotBefore,
       spotAfter: regression.spotAfter,
@@ -185,7 +197,21 @@ export function buildPatchExport(outcome: FixOutcome): PatchExport {
     })),
     metrics: {
       spotId: outcome.spotId,
+      source: 'synthetic ghosts',
       personas,
+    },
+    realPlayers: {
+      source: 'real recorded deaths',
+      spotId: outcome.realPlayers.spotId,
+      total: outcome.realPlayers.total,
+      beforeCleared: outcome.realPlayers.beforeCleared,
+      afterCleared: outcome.realPlayers.afterCleared,
+      message: outcome.realPlayers.message,
+      runs: outcome.realPlayers.runs.map((entry) => ({
+        runId: entry.runId,
+        clearedBefore: entry.clearedBefore,
+        clearedAfter: entry.clearedAfter,
+      })),
     },
     afterVerdict: {
       success: outcome.afterVerdict.success,

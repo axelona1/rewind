@@ -77,6 +77,11 @@ function makeBeforeSide(outcome: FixOutcome): HTMLElement {
 
   head.append(tag, name);
 
+  const ghostHeading = document.createElement('p');
+  ghostHeading.className = 'split-card__source';
+  ghostHeading.dataset.role = 'synthetic-ghosts-label';
+  ghostHeading.textContent = 'Synthetic ghosts (simulated, seeded)';
+
   const rates = document.createElement('ul');
   rates.className = 'split-card__rates';
   rates.dataset.role = 'persona-rates';
@@ -101,7 +106,23 @@ function makeBeforeSide(outcome: FixOutcome): HTMLElement {
   windowLine.dataset.role = 'timing-window';
   windowLine.textContent = `Timing window: ${formatTimingWindow(window)}`;
 
-  card.append(head, rates, windowLine, makeWindowBar(window));
+  const realBlock = document.createElement('div');
+  realBlock.className = 'split-card__real';
+  realBlock.dataset.role = 'split-real-before';
+  realBlock.dataset.origin = 'real';
+  realBlock.dataset.total = String(outcome.realPlayers.total);
+  realBlock.dataset.cleared = String(outcome.realPlayers.beforeCleared);
+  const realBadge = document.createElement('span');
+  realBadge.className = 'origin-badge origin-badge--real';
+  realBadge.textContent = 'REAL PLAYERS';
+  const realText = document.createElement('span');
+  realText.textContent =
+    outcome.realPlayers.total > 0
+      ? `${outcome.realPlayers.beforeCleared} of ${outcome.realPlayers.total} recorded deaths cleared before`
+      : 'No recorded real deaths at this spot imported as tests';
+  realBlock.append(realBadge, realText);
+
+  card.append(head, ghostHeading, rates, windowLine, makeWindowBar(window), realBlock);
   return card;
 }
 
@@ -138,6 +159,11 @@ function makeAfterSide(outcome: FixOutcome, verdict: AfterVerdict): HTMLElement 
   verdictLine.dataset.success = String(verdict.success);
   verdictLine.textContent = verdict.success ? verdict.statusText : (verdict.detailText ?? verdict.statusText);
 
+  const ghostHeading = document.createElement('p');
+  ghostHeading.className = 'split-card__source';
+  ghostHeading.dataset.role = 'synthetic-ghosts-label';
+  ghostHeading.textContent = 'Synthetic ghosts (simulated, seeded)';
+
   const rates = document.createElement('ul');
   rates.className = 'split-card__rates';
   rates.dataset.role = 'persona-rates';
@@ -165,7 +191,24 @@ function makeAfterSide(outcome: FixOutcome, verdict: AfterVerdict): HTMLElement 
   windowLine.dataset.role = 'timing-window';
   windowLine.textContent = `Timing window: ${formatTimingWindow(window)}`;
 
-  card.append(head, verdictLine, rates, windowLine, makeWindowBar(window));
+  const realBlock = document.createElement('div');
+  realBlock.className = 'split-card__real';
+  realBlock.dataset.role = 'split-real-after';
+  realBlock.dataset.origin = 'real';
+  realBlock.dataset.total = String(outcome.realPlayers.total);
+  realBlock.dataset.cleared = String(outcome.realPlayers.afterCleared);
+  const realBadge = document.createElement('span');
+  realBadge.className = 'origin-badge origin-badge--real';
+  realBadge.textContent = 'REAL PLAYERS';
+  const realText = document.createElement('span');
+  realText.dataset.role = 'real-players-message';
+  realText.textContent =
+    outcome.realPlayers.total > 0
+      ? outcome.realPlayers.message
+      : 'No recorded real deaths at this spot imported as tests';
+  realBlock.append(realBadge, realText);
+
+  card.append(head, verdictLine, ghostHeading, rates, windowLine, makeWindowBar(window), realBlock);
   return card;
 }
 

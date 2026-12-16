@@ -18,6 +18,10 @@ cp .env.example .env
 # edit .env:
 # FIREWORKS_API_KEY=...   (server-side only, never sent to the browser)
 # DEMO_ACCESS_CODE=...    (required on every /api route)
+# PLAYTEST_CODE=...       (separate code for playtest links)
+# Optional Upstash Redis REST vars for playtest storage; without them local
+# dev falls back to .data/playtest-runs.json (gitignored, never used in prod):
+# KV_REST_API_URL= / KV_REST_API_TOKEN=  (or UPSTASH_REDIS_REST_URL= / UPSTASH_REDIS_REST_TOKEN=)
 npm run dev
 ```
 
@@ -28,6 +32,12 @@ http://localhost:5173/?code=your-access-code
 ```
 
 The client reads the code once from the URL, keeps it in `sessionStorage`, removes it from the address bar and sends it in the `X-Demo-Access-Code` header. Without a valid code the game, timeline, ghosts and saved runs still work, and the AI panel shows: **AI fixes need the access code from the submission**.
+
+### Playtest links (real players)
+
+Open a second tab with `?playtest=<PLAYTEST_CODE>` (a different code from `DEMO_ACCESS_CODE`). That tab shows only the minimal playtest screen: the game, the instruction “Play until you reach the goal. Every death helps.”, an optional nickname field (max 20 chars) and the consent line “Your key presses are recorded anonymously to tune this game. No personal data is stored.” Every run that ends (death or goal) is sent to `POST /api/runs` with its inputs, events, result, spot, params version, optional nickname and a random anonymous player id kept in `localStorage`. The game restarts automatically after a short pause.
+
+In the main REWIND tab, the **Real players** button opens a panel with players, runs and deaths per spot from real data. **Use real deaths as tests** imports the deaths at a spot as regression tests marked **REAL** (synthetic saved tests are labeled **SYNTHETIC**). **Delete all playtest data** removes every recorded playtest run. Real human runs are always kept separate from synthetic ghosts: they are never mixed into ghost success rates. After a patch, every imported real death at the target spot is replayed once with its exact recorded inputs under the AFTER params and the panel shows, deterministically, `Real players: X of Y recorded deaths at <spot> now clear with the new rules` next to the synthetic ghost results.
 
 ### Demo presets
 
@@ -59,16 +69,27 @@ The repository includes `vercel.json`, so the Vite frontend and the `/api/*` fun
 2. Set the environment variables in **Project Settings → Environment Variables** for Production (and Preview if desired):
    - `FIREWORKS_API_KEY` — Fireworks API key, server-side only.
    - `DEMO_ACCESS_CODE` — the code testers must pass as `?code=...`.
-3. Deploy. The share link is `https://<your-deployment>/?code=<DEMO_ACCESS_CODE>`.
+   - `PLAYTEST_CODE` — separate code for `?playtest=...` links.
+   - `KV_REST_API_URL` and `KV_REST_API_TOKEN` (Vercel KV) **or** `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (Upstash) — playtest run storage. Required in production; the file-store fallback is disabled there.
+3. Deploy. The share link is `https://<your-deployment>/?code=<DEMO_ACCESS_CODE>`; the playtest link is `https://<your-deployment>/?playtest=<PLAYTEST_CODE>`.
 
 `vercel.json` uses the Vite framework preset (`npm run build`, output `dist/`) and gives the API functions a 30 second `maxDuration` (a single Nexus call can take up to 20 seconds). The Vercel functions in `api/` re-export the same Web-standard handlers used by the Vite dev middleware.
 
 ### API protection
 
-- Every `/api/*` route (`/api/health`, `/api/diagnose`, `/api/propose`, `/api/refine`) requires the `X-Demo-Access-Code` header matching the server-only `DEMO_ACCESS_CODE`. Missing or invalid codes get `401` with the access message.
-- Best-effort per-IP rate limit in the server handlers: at most **20 AI loops per IP per hour**. One loop is counted once across its diagnose/propose/refine calls via an `X-Loop-Id` header; requests without a loop id each count as one loop.
-- Request bodies are capped at 32 KB and the design request text is capped at 500 characters.
-- The Fireworks API key and the access code are never logged or returned to the browser.
+- Every `/api/*` route (`/api/health`, `/api/diagnose`, `/api/propose`, `/api/refine`, `GET`/`DELETE /api/runs`) requires the `X-Demo-Access-Code` header matching the server-only `DEMO_ACCESS_CODE`. Missing or invalid codes get `401` with the access message.
+- `POST /api/runs` uses a separate `X-Playtest-Code` header matching `PLAYTEST_CODE`; the demo access code is not accepted there. Missing or invalid playtest codes get `401`.
+- Best-effort per-IP rate limit in the server handlers: at most **20 AI loops per IP per hour** (one loop counted once across diagnose/propose/refine via `X-Loop-Id`) and at most **60 playtest runs per IP per hour**. Each player id is also capped at **300 runs**.
+- `POST /api/runs` bodies are validated with zod (input bitmasks, event log shape, result/spot consistency, nickname max 20 chars, params version), capped at 32 KB, and the anonymous player id is limited to letters/digits/`_`/`-`.
+- The Fireworks API key, demo access code and playtest code are never logged or returned to the browser. Request logs never include secrets or codes.
+
+## Playtest data handling
+
+- **What is recorded:** per-frame input bitmasks, the deterministic event log, result (died/goal), death spot, params version, an optional nickname (max 20 chars) and a random anonymous player id generated in the browser and stored in `localStorage`. A run is sent only when it ends (death or goal).
+- **What is not recorded:** no IP addresses are stored, no accounts, no cookies or device fingerprints, no names or emails beyond the optional nickname the player chooses to type.
+- **Where it lives:** in production, Upstash Redis via its REST API (no extra SDK) using `KV_REST_API_URL`/`KV_REST_API_TOKEN` or `UPSTASH_REDIS_REST_URL`/`UPSTASH_REDIS_REST_TOKEN`. Locally (and in tests), when those env vars are absent, runs fall back to `.data/playtest-runs.json`, which is gitignored. The file store is refused in production (`NODE_ENV=production` or Vercel env), so production never writes to the local filesystem.
+- **Who can read or delete it:** `GET /api/runs` and `DELETE /api/runs` require `DEMO_ACCESS_CODE`. The **Delete all playtest data** button in the Real players panel calls `DELETE /api/runs` and wipes every stored run. Data is kept until deleted.
+- **Separation from synthetic data:** real runs live in their own store and are labeled **REAL** when imported as tests or shown in results; synthetic ghosts and local saved tests are labeled **SYNTHETIC** and are computed independently. Real-death replay counts use exact recorded inputs only, with no sampling.
 
 ## Architecture
 
@@ -83,10 +104,12 @@ src/
              seeded personas (novice/average/expert), scripted spot trials, timing
              windows, contracts, regression checks, seeded PRNG
   ui/        DOM shell: playtest loop, scrub timeline, Inspector, fix loop, Router trace,
-             presets, About panel, access-code handling, export JSON
+             presets, About panel, Real players panel, minimal playtest screen, export JSON
+  playtest/  Shared playtest protocol/types, anonymous player id, submission builder
   presets/   Recorded preset Runs (scripted inputs through the real engine) as JSON
 server/      Web-standard API handlers, Fireworks client, zod schemas/prompts,
-             access-code check, best-effort rate limiter, dev middleware adapter
+             access/playtest-code checks, rate limiters, run storage (Upstash REST
+             or local file fallback), dev middleware adapter
 api/         Vercel Function entrypoints re-exporting the server handlers
 vite.config.ts  Loads .env server-side and mounts the same /api handlers for dev
 ```
@@ -118,7 +141,7 @@ npm test          # Vitest suite: engine determinism, sim/evaluation, UI helpers
 npm run build     # tsc --noEmit && vite build
 ```
 
-Server tests use mocked fetch only (no network). They cover zod validation, retries, timeout handling, access-code rejection on every `/api` route, the 20-loop rate limit, oversized bodies and request text length. The bundled preset JSON files are validated against deterministic engine replay in the test suite.
+Server tests use mocked fetch only (no network). They cover zod validation, retries, timeout handling, access-code rejection on every `/api` route, the 20-loop rate limit, oversized bodies and request text length, plus playtest run validation, the separate playtest code, the per-IP run rate limit, the 300-runs-per-player cap, the local JSON file-store fallback, refusal to use the file store in production, Upstash REST env aliases, grouping by spot and deleting all playtest data. Real-death replay tests assert deterministic exact-input counts and that real and synthetic results never mix. The bundled preset JSON files are validated against deterministic engine replay in the test suite.
 
 ## AI assistance disclosure
 
@@ -136,3 +159,4 @@ Built during the Fireworks Ultra-fast Buildathon (Dec 14-20, 2026). Code generat
 - [x] P7 · Regression and results
 - [x] P8 · Art and interface
 - [x] P9 · Demo hardening: presets, honest errors/retry, access code, limits, About panel, README, Vercel config
+- [x] Real players: playtest links, anonymous run storage, Real players panel, real deaths as tests and deterministic AFTER replay

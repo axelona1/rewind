@@ -3,6 +3,7 @@ import type { ContractEvaluation, RegressionCheck } from '../sim/evaluate';
 import type { PersonaId } from '../sim/personas';
 import type { TuneSearchResult } from '../sim/tune';
 import type { GhostMetrics } from '../sim/types';
+import type { RealDeathSummary } from '../sim/realPlayers';
 import type { AfterVerdict } from './afterVerdict';
 
 /** One candidate patch as shown in the Regression section. */
@@ -39,6 +40,8 @@ export interface FixOutcome {
   changeSize: number;
   tune?: TuneSearchResult;
   afterVerdict: AfterVerdict;
+  /** Deterministic replay of imported real deaths at the target spot (separate from synthetic ghosts). */
+  realPlayers: RealDeathSummary;
   rounds: number;
   simulations: number;
   elapsedMs: number;
