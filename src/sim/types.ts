@@ -81,6 +81,15 @@ export interface RunGhostMetrics {
   ghosts: GhostResult[];
 }
 
+/** Lightweight worker result used by the death heatmap (no trail data). */
+export interface HeatmapGhostSample {
+  index: number;
+  x: number;
+  y: number;
+  deathSpotId: SpotId | null;
+  died: boolean;
+}
+
 export type GhostWorkerRequest =
   | {
       type: 'simulate';
@@ -95,8 +104,15 @@ export type GhostWorkerRequest =
       run: Run;
       params: MechanicsParams;
       specs: GhostSpec[];
+    }
+  | {
+      type: 'heatmap';
+      jobId: number;
+      spotId: SpotId;
+      params: MechanicsParams;
+      specs: GhostSpec[];
     };
 
 export type GhostWorkerResponse =
-  | { type: 'result'; jobId: number; ghosts: GhostResult[] }
+  | { type: 'result'; jobId: number; ghosts: GhostResult[] | HeatmapGhostSample[] }
   | { type: 'error'; jobId: number; message: string };

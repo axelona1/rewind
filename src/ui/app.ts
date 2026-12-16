@@ -85,7 +85,23 @@ export function mountApp(root: HTMLElement): void {
   canvas.setAttribute('aria-label', `REWIND stage, ${STAGE_WIDTH} by ${STAGE_HEIGHT} pixels`);
   canvas.textContent = `REWIND stage (${STAGE_WIDTH} × ${STAGE_HEIGHT})`;
 
-  stageFrame.append(canvas);
+  const heatmapToggle = document.createElement('button');
+  heatmapToggle.type = 'button';
+  heatmapToggle.className = 'stage-heatmap-toggle';
+  heatmapToggle.dataset.action = 'toggle-heatmap';
+  heatmapToggle.setAttribute('aria-pressed', 'false');
+  heatmapToggle.title =
+    'Show where average ghosts die across every spot (fixed seed, computed in the worker pool)';
+  heatmapToggle.textContent = 'Heatmap';
+  let heatmapOn = false;
+  heatmapToggle.addEventListener('click', () => {
+    heatmapOn = !heatmapOn;
+    heatmapToggle.setAttribute('aria-pressed', String(heatmapOn));
+    heatmapToggle.classList.toggle('is-on', heatmapOn);
+    activeGame?.setHeatmapEnabled(heatmapOn);
+  });
+
+  stageFrame.append(canvas, heatmapToggle);
   const splitSummary = createSplitSummary();
   stageColumn.append(stageFrame, splitSummary.element);
 

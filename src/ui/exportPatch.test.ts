@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_MECHANICS_PARAMS, type MechanicsParams, type SpotId } from '../engine';
 import { buildAfterVerdict } from './afterVerdict';
-import { buildPatchExport, patchExportFilename } from './exportPatch';
+import {
+  buildGodotSnippet,
+  buildPatchExport,
+  buildUnitySnippet,
+  patchExportFilename,
+} from './exportPatch';
 import type { FixOutcome } from './fixTypes';
 import { runGhosts } from '../sim/ghosts';
 import { PERSONA_IDS, type PersonaId } from '../sim/personas';
@@ -129,5 +134,95 @@ describe('patch JSON export', () => {
 
   it('builds a safe filename from the spot and patch name', () => {
     expect(patchExportFilename(makeOutcome())).toBe('rewind-late-gap-coyote-grace.json');
+  });
+});
+
+describe('engine snippets (Unity C# / Godot GDScript)', () => {
+  function makeMultiChangeOutcome(): FixOutcome {
+    const base = makeOutcome();
+    const afterParams: MechanicsParams = {
+      ...base.afterParams,
+      gravityDown: 0.8,
+      jumpVelocity: 12.1,
+      coyoteFrames: 4,
+      dashFrames: 12,
+      runAccel: 0.5,
+    };
+    return {
+      ...base,
+      patchName: 'Coyote grace + snappy fall',
+      patchNotes: 'Gives a few frames of grace.\nFalls faster without changing jump height.',
+      afterParams,
+      patchChanges: {
+        gravityDown: 0.8,
+        jumpVelocity: 12.1,
+        coyoteFrames: 4,
+        dashFrames: 12,
+        runAccel: 0.5,
+      },
+    };
+  }
+
+  it('Unity snippet includes header, notes, 60 Hz units and every changed param with conversions', () => {
+    const outcome = makeMultiChangeOutcome();
+    const snippet = buildUnitySnippet(outcome);
+
+    expect(snippet).toContain('Unity (C#)');
+    expect(snippet).toContain('Patch: Coyote grace + snappy fall');
+    expect(snippet).toContain('Gives a few frames of grace.');
+    expect(snippet).toContain('Falls faster without changing jump height.');
+    expect(snippet).toContain('60 Hz');
+    expect(snippet).toContain('×60');
+    expect(snippet).toContain('×3600');
+    expect(snippet).toContain('÷60');
+
+    // Every changed param is present as a constant with its raw REWIND value.
+    expect(snippet).toContain('public const float gravityDown = 0.8f;');
+    expect(snippet).toContain('public const float jumpVelocity = 12.1f;');
+    expect(snippet).toContain('public const int coyoteFrames = 4;');
+    expect(snippet).toContain('public const int dashFrames = 12;');
+    expect(snippet).toContain('public const float runAccel = 0.5f;');
+
+    // Correct per-second conversions: accel ×3600, velocity ×60, frames ÷60.
+    expect(snippet).toContain('public const float gravityDownPerSecond = 2880f;');
+    expect(snippet).toContain('public const float jumpVelocityPerSecond = 726f;');
+    expect(snippet).toContain('public const float runAccelPerSecond = 1800f;');
+    expect(snippet).toContain('public const float coyoteFramesSeconds = 0.066667f;');
+    expect(snippet).toContain('public const float dashFramesSeconds = 0.2f;');
+
+    // All accepted params are exported, not only changed ones.
+    expect(snippet).toContain('public const float maxFallSpeed = 12f;');
+    expect(snippet).toContain('public const float maxFallSpeedPerSecond = 720f;');
+    expect(snippet).toContain('public const float jumpCut = 0.45f;');
+  });
+
+  it('Godot snippet includes header, notes, 60 Hz units and every changed param with conversions', () => {
+    const outcome = makeMultiChangeOutcome();
+    const snippet = buildGodotSnippet(outcome);
+
+    expect(snippet).toContain('Godot (GDScript)');
+    expect(snippet).toContain('# Patch: Coyote grace + snappy fall');
+    expect(snippet).toContain('# Notes: Gives a few frames of grace.');
+    expect(snippet).toContain('# Falls faster without changing jump height.');
+    expect(snippet).toContain('60 Hz');
+    expect(snippet).toContain('×60');
+    expect(snippet).toContain('×3600');
+    expect(snippet).toContain('÷60');
+
+    expect(snippet).toContain('const gravityDown := 0.8');
+    expect(snippet).toContain('const jumpVelocity := 12.1');
+    expect(snippet).toContain('const coyoteFrames := 4');
+    expect(snippet).toContain('const dashFrames := 12');
+    expect(snippet).toContain('const runAccel := 0.5');
+
+    expect(snippet).toContain('const gravityDownPerSecond := 2880.0');
+    expect(snippet).toContain('const jumpVelocityPerSecond := 726.0');
+    expect(snippet).toContain('const runAccelPerSecond := 1800.0');
+    expect(snippet).toContain('const coyoteFramesSeconds := 0.066667');
+    expect(snippet).toContain('const dashFramesSeconds := 0.2');
+
+    expect(snippet).toContain('const maxFallSpeed := 12.0');
+    expect(snippet).toContain('const maxFallSpeedPerSecond := 720.0');
+    expect(snippet).toContain('const jumpCut := 0.45');
   });
 });

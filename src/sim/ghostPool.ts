@@ -15,6 +15,7 @@ import type {
   GhostResult,
   GhostSpec,
   GhostWorkerRequest,
+  HeatmapGhostSample,
   RunGhostMetrics,
   RunGhostRequest,
 } from './types';
@@ -29,10 +30,10 @@ export interface GhostPoolOptions {
 }
 
 /** One plan of sampled specs plus how to run it on a worker or the main thread. */
-interface SpecPlan {
+interface SpecPlan<T = GhostResult> {
   specs: GhostSpec[];
   messageFor: (jobId: number, specs: GhostSpec[]) => GhostWorkerRequest;
-  runSync: (specs: GhostSpec[]) => GhostResult[];
+  runSync: (specs: GhostSpec[]) => T[];
 }
 
 interface GhostJob {
@@ -58,15 +59,15 @@ function defaultWorkerCount(): number {
   return clampWorkerCount(Math.floor(cores / 2) || WORKER_MIN);
 }
 
-function runSpecPlansSync(plans: readonly SpecPlan[]): GhostResult[][] {
+function runSpecPlansSync<T>(plans: readonly SpecPlan<T>[]): T[][] {
   return plans.map((plan) => plan.runSync(plan.specs));
 }
 
-function runSpecPlansWithWorkers(
-  plans: readonly SpecPlan[],
+function runSpecPlansWithWorkers<T>(
+  plans: readonly SpecPlan<T>[],
   workerCountInput: number,
   chunkSizeInput: number,
-): Promise<GhostResult[][]> {
+): Promise<T[][]> {
   return new Promise((resolve, reject) => {
     const chunkSize = Math.max(1, Math.floor(chunkSizeInput) || DEFAULT_CHUNK_SIZE);
     const jobs: GhostJob[] = [];
@@ -92,9 +93,7 @@ function runSpecPlansWithWorkers(
 
     const workerCount = clampWorkerCount(workerCountInput);
     const workers: Worker[] = [];
-    const resultsByPlan: GhostResult[][] = plans.map((plan) =>
-      new Array<GhostResult>(plan.specs.length),
-    );
+    const resultsByPlan: T[][] = plans.map((plan) => new Array<T>(plan.specs.length));
     let completed = 0;
     let settled = false;
 
@@ -149,16 +148,16 @@ function runSpecPlansWithWorkers(
           }
 
           const target = resultsByPlan[job.planIndex];
-          for (const ghost of ghosts as GhostResult[]) {
+          for (const item of ghosts as Array<T & { index: number }>) {
             if (
-              !Number.isInteger(ghost.index) ||
-              ghost.index < 0 ||
-              ghost.index >= target.length
+              !Number.isInteger(item.index) ||
+              item.index < 0 ||
+              item.index >= target.length
             ) {
               fail(new Error('Ghost worker returned an invalid ghost index'));
               return;
             }
-            target[ghost.index] = ghost;
+            target[item.index] = item;
           }
 
           completed += 1;
@@ -202,11 +201,11 @@ function runSpecPlansWithWorkers(
  * workers are unavailable or fail. Results are merged by ghost index, so the
  * metrics are identical regardless of worker count or scheduling.
  */
-async function dispatchSpecPlans<T>(
-  plans: readonly SpecPlan[],
+async function dispatchSpecPlans<TItem, TResult>(
+  plans: readonly SpecPlan<TItem>[],
   options: GhostPoolOptions,
-  finalize: (resultsByPlan: GhostResult[][]) => T,
-): Promise<T> {
+  finalize: (resultsByPlan: TItem[][]) => TResult,
+): Promise<TResult> {
   const workersAvailable =
     !options.forceFallback && typeof window !== 'undefined' && typeof Worker !== 'undefined';
 
@@ -284,6 +283,61 @@ export async function runRunGhostBatch(
 
   return dispatchSpecPlans(plans, options, (results) =>
     results.map((ghosts, index) => runMetricsFromGhosts(requests[index], ghosts, exactSuccess[index])),
+  );
+}
+
+export interface HeatmapBatchRequest {
+  spotId: SpotId;
+  params: MechanicsParams;
+  n: number;
+  seed: number;
+}
+
+export interface HeatmapBatchResult {
+  spotId: SpotId;
+  samples: HeatmapGhostSample[];
+}
+
+/**
+ * Run average-persona spot-trial ghosts for a death heatmap in the worker pool.
+ * Returns lightweight death positions (no trails). Sampling is seeded on the
+ * main thread, so results are identical regardless of worker count.
+ */
+export async function runHeatmapBatch(
+  requests: readonly HeatmapBatchRequest[],
+  options: GhostPoolOptions = {},
+): Promise<HeatmapBatchResult[]> {
+  if (requests.length === 0) {
+    return [];
+  }
+
+  const plans: SpecPlan<HeatmapGhostSample>[] = requests.map((request) => ({
+    specs: sampleGhostSpecs(request.spotId, 'average', request.n, request.seed),
+    messageFor: (jobId, specs) => ({
+      type: 'heatmap',
+      jobId,
+      spotId: request.spotId,
+      params: request.params,
+      specs,
+    }),
+    runSync: (specs) =>
+      specs.map((spec) => {
+        const ghost = simulateGhostSpec(request.spotId, request.params, spec);
+        return {
+          index: ghost.index,
+          x: ghost.x,
+          y: ghost.y,
+          deathSpotId: ghost.deathSpotId,
+          died: ghost.status === 'dead',
+        };
+      }),
+  }));
+
+  return dispatchSpecPlans(plans, options, (results) =>
+    results.map((samples, index) => ({
+      spotId: requests[index].spotId,
+      samples,
+    })),
   );
 }
 

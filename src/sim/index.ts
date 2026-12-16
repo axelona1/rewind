@@ -38,9 +38,24 @@ export {
 export {
   runGhostBatch,
   runGhostsAsync,
+  runHeatmapBatch,
   runRunGhostBatch,
   type GhostPoolOptions,
+  type HeatmapBatchRequest,
+  type HeatmapBatchResult,
 } from './ghostPool';
+export {
+  HEATMAP_CELL_SIZE,
+  HEATMAP_GHOSTS_PER_SPOT,
+  HEATMAP_PERSONA,
+  HEATMAP_SEED,
+  computeDeathHeatmapSync,
+  runDeathHeatmap,
+  type DeathHeatmap,
+  type DeathHeatmapOptions,
+  type HeatmapCell,
+  type RunDeathHeatmapOptions,
+} from './heatmap';
 export {
   REGRESSION_DROP_LIMIT,
   summarizeRegression,
@@ -55,6 +70,7 @@ export type {
   GhostSpec,
   GhostWorkerRequest,
   GhostWorkerResponse,
+  HeatmapGhostSample,
   RunGhostMetrics,
   RunGhostRequest,
   TimingWindow,

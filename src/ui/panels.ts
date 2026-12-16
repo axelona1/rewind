@@ -3,7 +3,12 @@ import { formatNumber } from '../sim/evaluate';
 import { ACCESS_MESSAGE, getAccessCode } from './accessCode';
 import { createButton } from './buttons';
 import type { DeathReview } from './deathReview';
-import { downloadPatchExport } from './exportPatch';
+import {
+  buildGodotSnippet,
+  buildUnitySnippet,
+  copyTextToClipboard,
+  downloadPatchExport,
+} from './exportPatch';
 import type { CandidateSummary, FixAppliedState, FixOutcome } from './fixTypes';
 import type { TuneSearchResult } from '../sim/tune';
 import { MAX_SAVED_RUNS, RunStore } from './runStore';
@@ -811,7 +816,46 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     exportButton.title = 'Download the accepted params, patch notes, contracts and metrics';
     exportButton.addEventListener('click', () => downloadPatchExport(outcome));
 
-    actions.append(acceptButton, revertButton, tryAgainButton, exportButton);
+    const flashCopied = (button: HTMLButtonElement, label: string): void => {
+      const original = label;
+      button.textContent = 'Copied!';
+      window.setTimeout(() => {
+        if (button.isConnected) {
+          button.textContent = original;
+        }
+      }, 1200);
+    };
+
+    const unityButton = createButton('Copy for Unity (C#)');
+    unityButton.dataset.action = 'copy-unity';
+    unityButton.title = 'Copy C# constants with REWIND units and per-second conversions';
+    unityButton.addEventListener('click', () => {
+      void copyTextToClipboard(buildUnitySnippet(outcome)).then((ok) => {
+        if (ok) {
+          flashCopied(unityButton, 'Copy for Unity (C#)');
+        }
+      });
+    });
+
+    const godotButton = createButton('Copy for Godot (GDScript)');
+    godotButton.dataset.action = 'copy-godot';
+    godotButton.title = 'Copy GDScript constants with REWIND units and per-second conversions';
+    godotButton.addEventListener('click', () => {
+      void copyTextToClipboard(buildGodotSnippet(outcome)).then((ok) => {
+        if (ok) {
+          flashCopied(godotButton, 'Copy for Godot (GDScript)');
+        }
+      });
+    });
+
+    actions.append(
+      acceptButton,
+      revertButton,
+      tryAgainButton,
+      exportButton,
+      unityButton,
+      godotButton,
+    );
 
     const applied = document.createElement('p');
     applied.className = 'fix-applied';

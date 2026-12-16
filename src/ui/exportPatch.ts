@@ -1,4 +1,10 @@
-import type { MechanicsParams } from '../engine';
+import {
+  FIXED_HZ,
+  MECHANICS_PARAMS,
+  MECHANICS_PARAM_KEYS,
+  type MechanicsParamKey,
+  type MechanicsParams,
+} from '../engine';
 import { formatNumber } from '../sim/evaluate';
 import { PERSONA_IDS } from '../sim/personas';
 import type { FixOutcome } from './fixTypes';
@@ -229,4 +235,222 @@ export function downloadPatchExport(outcome: FixOutcome): void {
 /** Small human-readable diff line used by the UI ("old -> new"). */
 export function formatParamChange(oldValue: number, newValue: number): string {
   return `${formatNumber(oldValue)} → ${formatNumber(newValue)}`;
+}
+
+/* --------------------------------------------------------------------------
+ * Engine snippets: ready-to-paste constants for Unity (C#) and Godot (GDScript)
+ * ------------------------------------------------------------------------ */
+
+const VELOCITY_PARAMS: ReadonlySet<MechanicsParamKey> = new Set([
+  'jumpVelocity',
+  'maxFallSpeed',
+]);
+
+const ACCELERATION_PARAMS: ReadonlySet<MechanicsParamKey> = new Set([
+  'gravityUp',
+  'gravityDown',
+  'runAccel',
+  'runFriction',
+]);
+
+const FRAME_PARAMS: ReadonlySet<MechanicsParamKey> = new Set([
+  'apexHangFrames',
+  'coyoteFrames',
+  'jumpBufferFrames',
+  'dashFrames',
+]);
+
+function formatDecimal(value: number, maxDecimals = 6): string {
+  const rounded = Number(value.toFixed(maxDecimals));
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+}
+
+function formatCSharpNumber(value: number, integer: boolean): string {
+  return integer ? String(Math.round(value)) : `${formatDecimal(value)}f`;
+}
+
+function formatGodotNumber(value: number, integer: boolean): string {
+  if (integer) {
+    return String(Math.round(value));
+  }
+  const text = formatDecimal(value);
+  return text.includes('.') ? text : `${text}.0`;
+}
+
+function commentLines(prefix: string, text: string): string[] {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  return lines.map((line) => `${prefix} ${line}`.trimEnd());
+}
+
+interface EngineParamLine {
+  key: MechanicsParamKey;
+  value: number;
+  integer: boolean;
+  description: string;
+  /** Converted value in per-second units, if this param has one. */
+  converted?: {
+    suffix: 'PerSecond' | 'Seconds';
+    value: number;
+    unit: string;
+    note: string;
+  };
+}
+
+function engineParamLines(params: MechanicsParams): EngineParamLine[] {
+  return MECHANICS_PARAM_KEYS.map((key) => {
+    const spec = MECHANICS_PARAMS[key];
+    const value = params[key];
+    const integer = 'integer' in spec && Boolean(spec.integer);
+
+    if (ACCELERATION_PARAMS.has(key)) {
+      return {
+        key,
+        value,
+        integer,
+        description: spec.description,
+        converted: {
+          suffix: 'PerSecond',
+          value: value * FIXED_HZ * FIXED_HZ,
+          unit: 'px/s²',
+          note: `×${FIXED_HZ * FIXED_HZ} at ${FIXED_HZ} Hz`,
+        },
+      };
+    }
+    if (VELOCITY_PARAMS.has(key)) {
+      return {
+        key,
+        value,
+        integer,
+        description: spec.description,
+        converted: {
+          suffix: 'PerSecond',
+          value: value * FIXED_HZ,
+          unit: 'px/s',
+          note: `×${FIXED_HZ} at ${FIXED_HZ} Hz`,
+        },
+      };
+    }
+    if (FRAME_PARAMS.has(key)) {
+      return {
+        key,
+        value,
+        integer,
+        description: spec.description,
+        converted: {
+          suffix: 'Seconds',
+          value: value / FIXED_HZ,
+          unit: 's',
+          note: `÷${FIXED_HZ} at ${FIXED_HZ} Hz`,
+        },
+      };
+    }
+    return { key, value, integer, description: spec.description };
+  });
+}
+
+const ENGINE_SNIPPET_UNIT_HEADER = [
+  `Units: REWIND values at ${FIXED_HZ} Hz (fixed 1/${FIXED_HZ} s timestep): px, frames, px/frame, px/frame².`,
+  `Per-second conversions: velocities ×${FIXED_HZ}, accelerations ×${FIXED_HZ * FIXED_HZ}, frames ÷${FIXED_HZ} (seconds).`,
+];
+
+/** Build a ready-to-paste Unity (C#) constants snippet for an accepted patch. */
+export function buildUnitySnippet(outcome: FixOutcome): string {
+  const lines: string[] = [
+    '// REWIND mechanics export — Unity (C#)',
+    `// Patch: ${outcome.patchName}`,
+    ...commentLines('//', `Notes: ${outcome.patchNotes || '(none)'}`),
+    '//',
+    ...ENGINE_SNIPPET_UNIT_HEADER.map((line) => `// ${line}`),
+    'public static class RewindMechanics',
+    '{',
+  ];
+
+  const paramLines = engineParamLines(outcome.afterParams);
+  paramLines.forEach((param, index) => {
+    const type = param.integer ? 'int' : 'float';
+    lines.push(`    // ${param.key} — ${param.description}`);
+    lines.push(
+      `    public const ${type} ${param.key} = ${formatCSharpNumber(param.value, param.integer)}; // REWIND units`,
+    );
+    if (param.converted) {
+      lines.push(
+        `    public const float ${param.key}${param.converted.suffix} = ${formatCSharpNumber(
+          param.converted.value,
+          false,
+        )}; // ${param.converted.unit} (${param.converted.note})`,
+      );
+    }
+    if (index < paramLines.length - 1) {
+      lines.push('');
+    }
+  });
+
+  lines.push('}');
+  return lines.join('\n');
+}
+
+/** Build a ready-to-paste Godot (GDScript) constants snippet for an accepted patch. */
+export function buildGodotSnippet(outcome: FixOutcome): string {
+  const lines: string[] = [
+    '# REWIND mechanics export — Godot (GDScript)',
+    `# Patch: ${outcome.patchName}`,
+    ...commentLines('#', `Notes: ${outcome.patchNotes || '(none)'}`),
+    '#',
+    ...ENGINE_SNIPPET_UNIT_HEADER.map((line) => `# ${line}`),
+    'class_name RewindMechanics',
+    'extends RefCounted',
+    '',
+  ];
+
+  const paramLines = engineParamLines(outcome.afterParams);
+  paramLines.forEach((param, index) => {
+    lines.push(`# ${param.key} — ${param.description}`);
+    lines.push(
+      `const ${param.key} := ${formatGodotNumber(param.value, param.integer)} # REWIND units`,
+    );
+    if (param.converted) {
+      lines.push(
+        `const ${param.key}${param.converted.suffix} := ${formatGodotNumber(
+          param.converted.value,
+          false,
+        )} # ${param.converted.unit} (${param.converted.note})`,
+      );
+    }
+    if (index < paramLines.length - 1) {
+      lines.push('');
+    }
+  });
+
+  return lines.join('\n');
+}
+
+/** Copy text to the clipboard, with a textarea fallback for non-secure contexts. */
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to the legacy path below.
+    }
+  }
+  if (typeof document === 'undefined') {
+    return false;
+  }
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  textarea.style.pointerEvents = 'none';
+  document.body.append(textarea);
+  textarea.select();
+  let copied = false;
+  try {
+    copied = document.execCommand('copy');
+  } catch {
+    copied = false;
+  }
+  textarea.remove();
+  return copied;
 }

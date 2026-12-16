@@ -8,6 +8,7 @@ import {
   type SimState,
   type SpotId,
 } from '../engine';
+import type { DeathHeatmap } from '../sim/heatmap';
 import type { TimingWindow } from '../sim/types';
 import { STAGE_HEIGHT, STAGE_WIDTH } from './stage';
 
@@ -62,6 +63,8 @@ export interface RenderOptions {
   trail?: readonly TrailPoint[];
   /** Up to 30 translucent ghost trails from the debug simulation. */
   ghosts?: readonly GhostTrail[];
+  /** Death heatmap: soft coral blobs where average ghosts die across all spots. */
+  heatmap?: DeathHeatmap | null;
   /** Used inside split panes: draw the world only, without debug/banners. */
   compact?: boolean;
   /** Key for renderer-only particle state (main stage vs split panes). */
@@ -89,6 +92,9 @@ export interface SplitRenderOptions {
   /** Up to 30 ghost trails per half (coral failures, mint successes). */
   beforeGhosts?: readonly GhostTrail[];
   afterGhosts?: readonly GhostTrail[];
+  /** Death heatmaps per half so BEFORE/AFTER death clusters compare at a glance. */
+  beforeHeatmap?: DeathHeatmap | null;
+  afterHeatmap?: DeathHeatmap | null;
   spotId?: SpotId | null;
   /** 0..1 opening transition progress. */
   transition?: number;
@@ -319,6 +325,9 @@ export function renderGame(
   drawSpotLabels(ctx, level, activeSpot?.id);
   drawTiles(ctx, level);
   drawGoal(ctx, level, state.status === 'won');
+  if (options.heatmap) {
+    drawDeathHeatmap(ctx, options.heatmap);
+  }
   if (options.ghosts && options.ghosts.length > 0) {
     drawGhostTrails(ctx, options.ghosts);
   }
@@ -331,6 +340,9 @@ export function renderGame(
   }
   if (!options.compact) {
     drawDebugOverlay(ctx, state);
+    if (options.heatmap) {
+      drawHeatmapCaption(ctx, options.heatmap);
+    }
     drawControlsHint(ctx, options.replay ? 'replay' : options.inspect ? 'inspect' : 'live');
     if (options.replay) {
       drawReplayBadge(ctx, options.replay);
@@ -661,6 +673,68 @@ function drawGoal(ctx: CanvasRenderingContext2D, level: Level, reached: boolean)
   ctx.textBaseline = 'middle';
   ctx.fillText('GOAL', centerX, y - 14);
 
+  ctx.restore();
+}
+
+/** Soft coral blobs where ghosts died; denser cells glow brighter and larger. */
+function drawDeathHeatmap(ctx: CanvasRenderingContext2D, heatmap: DeathHeatmap): void {
+  if (heatmap.cells.length === 0) {
+    return;
+  }
+
+  const maxCount = Math.max(1, heatmap.maxCellCount);
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+
+  for (const cell of heatmap.cells) {
+    const weight = cell.count / maxCount;
+    const radius = 18 + Math.sqrt(weight) * 34;
+    const alpha = 0.14 + Math.pow(weight, 0.6) * 0.44;
+    const blob = ctx.createRadialGradient(cell.x, cell.y, 0, cell.x, cell.y, radius);
+    blob.addColorStop(0, rgba(COLOR.coralRgb, alpha));
+    blob.addColorStop(0.4, rgba(COLOR.coralRgb, alpha * 0.5));
+    blob.addColorStop(1, rgba(COLOR.coralRgb, 0));
+    ctx.fillStyle = blob;
+    ctx.beginPath();
+    ctx.arc(cell.x, cell.y, radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawHeatmapCaption(ctx: CanvasRenderingContext2D, heatmap: DeathHeatmap): void {
+  ctx.save();
+  ctx.font = `600 10px ${FONT_MONO}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(255, 178, 168, 0.82)';
+  ctx.fillText(
+    `DEATH HEATMAP · ${heatmap.totalRuns} GHOSTS · ${heatmap.totalDeaths} DEATHS · SEED ${heatmap.seed}`,
+    14,
+    STAGE_HEIGHT - 16,
+  );
+  ctx.restore();
+}
+
+function drawSplitHeatmapCaption(
+  ctx: CanvasRenderingContext2D,
+  paneX: number,
+  heatmap: DeathHeatmap | null | undefined,
+): void {
+  if (!heatmap) {
+    return;
+  }
+  ctx.save();
+  ctx.font = `600 9.5px ${FONT_MONO}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(255, 178, 168, 0.82)';
+  ctx.fillText(
+    `HEATMAP · ${heatmap.totalDeaths} DEATHS · SEED ${heatmap.seed}`,
+    paneX + 14,
+    SPLIT_WORLD_HEIGHT - 34,
+  );
   ctx.restore();
 }
 
@@ -1092,6 +1166,7 @@ function drawSplitPaneWorld(
   level: Level,
   camera: Camera,
   ghosts: readonly GhostTrail[],
+  heatmap: DeathHeatmap | null | undefined,
   effectsKey: string,
   activeSpotId: SpotId | undefined,
 ): void {
@@ -1114,6 +1189,9 @@ function drawSplitPaneWorld(
   drawSpotLabels(ctx, level, activeSpotId);
   drawTiles(ctx, level);
   drawGoal(ctx, level, state.status === 'won');
+  if (heatmap) {
+    drawDeathHeatmap(ctx, heatmap);
+  }
   if (ghosts.length > 0) {
     drawGhostTrails(ctx, ghosts, true);
   }
@@ -1415,6 +1493,7 @@ export function renderSplit(
     level,
     beforeCamera,
     options.beforeGhosts ?? [],
+    options.beforeHeatmap,
     'split-before',
     spotId ?? undefined,
   );
@@ -1434,6 +1513,7 @@ export function renderSplit(
     level,
     afterCamera,
     options.afterGhosts ?? [],
+    options.afterHeatmap,
     'split-after',
     spotId ?? undefined,
   );
@@ -1469,6 +1549,8 @@ export function renderSplit(
     options.totalFrames,
     Math.min(MAX_GHOST_TRAILS, options.afterGhosts?.length ?? 0),
   );
+  drawSplitHeatmapCaption(ctx, -paneOffset, options.beforeHeatmap);
+  drawSplitHeatmapCaption(ctx, halfWidth + paneOffset, options.afterHeatmap);
   ctx.restore();
 
   ctx.save();

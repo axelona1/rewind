@@ -4,6 +4,7 @@ import {
   FIXED_HZ,
   INPUT,
   LEVEL,
+  MECHANICS_PARAM_KEYS,
   PLAYER_HEIGHT,
   PLAYER_WIDTH,
   createInitialState,
@@ -26,6 +27,7 @@ import {
   type SplitPaneStats,
   type TrailPoint,
 } from '../render/canvas';
+import { HEATMAP_SEED, runDeathHeatmap, type DeathHeatmap } from '../sim/heatmap';
 import { PERSONAS, PERSONA_IDS, type PersonaId } from '../sim/personas';
 import type { GhostMetrics } from '../sim/types';
 import { afterAccent, type AfterVerdict } from './afterVerdict';
@@ -50,6 +52,7 @@ export interface GameHandle {
   scrubTo(frame: number): void;
   setGhostTrails(metrics: GhostMetrics | null): void;
   setParams(params: MechanicsParams): void;
+  setHeatmapEnabled(enabled: boolean): void;
   startSplitReplay(request: SplitReplayRequest): void;
   stopSplitReplay(): void;
   destroy(): void;
@@ -266,6 +269,84 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
   let trailPoints: TrailPoint[] = [];
   let ghostTrails: GhostTrail[] = [];
   let split: ActiveSplit | null = null;
+  let heatmapEnabled = false;
+  let heatmapLoading = false;
+  let currentHeatmap: DeathHeatmap | null = null;
+  let splitBeforeHeatmap: DeathHeatmap | null = null;
+  let splitAfterHeatmap: DeathHeatmap | null = null;
+  let heatmapToken = 0;
+  const heatmapCache = new Map<string, DeathHeatmap>();
+  const heatmapPending = new Map<string, Promise<DeathHeatmap>>();
+
+  function heatmapParamsKey(params: MechanicsParams): string {
+    return MECHANICS_PARAM_KEYS.map((key) => `${key}=${params[key]}`).join('&');
+  }
+
+  function getHeatmapFor(params: MechanicsParams): Promise<DeathHeatmap> {
+    const key = heatmapParamsKey(params);
+    const cached = heatmapCache.get(key);
+    if (cached) {
+      return Promise.resolve(cached);
+    }
+    let pending = heatmapPending.get(key);
+    if (!pending) {
+      pending = runDeathHeatmap(params)
+        .then((heatmap) => {
+          heatmapCache.set(key, heatmap);
+          heatmapPending.delete(key);
+          return heatmap;
+        })
+        .catch((error) => {
+          heatmapPending.delete(key);
+          throw error;
+        });
+      heatmapPending.set(key, pending);
+    }
+    return pending;
+  }
+
+  async function refreshHeatmap(): Promise<void> {
+    const token = ++heatmapToken;
+    if (!heatmapEnabled) {
+      heatmapLoading = false;
+      currentHeatmap = null;
+      splitBeforeHeatmap = null;
+      splitAfterHeatmap = null;
+      publish();
+      return;
+    }
+
+    heatmapLoading = true;
+    publish();
+    try {
+      if (mode === 'split' && split) {
+        const request = split.request;
+        const [before, after] = await Promise.all([
+          getHeatmapFor(request.beforeParams),
+          getHeatmapFor(request.afterParams),
+        ]);
+        if (token !== heatmapToken || !heatmapEnabled) {
+          return;
+        }
+        splitBeforeHeatmap = before;
+        splitAfterHeatmap = after;
+        heatmapLoading = false;
+      } else {
+        const heatmap = await getHeatmapFor(currentParams);
+        if (token !== heatmapToken || !heatmapEnabled) {
+          return;
+        }
+        currentHeatmap = heatmap;
+        heatmapLoading = false;
+      }
+      publish();
+    } catch {
+      if (token === heatmapToken) {
+        heatmapLoading = false;
+        publish();
+      }
+    }
+  }
 
   const held = new Set<string>();
   let accumulator = 0;
@@ -299,10 +380,36 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
         after: split.afterStats,
         beforeGhosts: split.beforeGhosts,
         afterGhosts: split.afterGhosts,
+        beforeHeatmap: heatmapEnabled ? splitBeforeHeatmap : null,
+        afterHeatmap: heatmapEnabled ? splitAfterHeatmap : null,
         spotId: split.request.spotId,
         transition,
       });
       canvas.parentElement?.classList.add('is-split');
+      canvas.dataset.heatmap = heatmapEnabled ? (heatmapLoading ? 'loading' : 'on') : 'off';
+      canvas.dataset.heatmapSeed = String(HEATMAP_SEED);
+      canvas.dataset.heatmapDeaths = String(
+        heatmapEnabled ? (splitAfterHeatmap?.totalDeaths ?? 0) : 0,
+      );
+      const targetSpotId = split.request.spotId;
+      if (heatmapEnabled && splitBeforeHeatmap) {
+        canvas.dataset.beforeHeatmapDeaths = String(splitBeforeHeatmap.totalDeaths);
+        canvas.dataset.beforeHeatmapSpotDeaths = String(
+          targetSpotId ? (splitBeforeHeatmap.deathsBySpot[targetSpotId] ?? 0) : 0,
+        );
+      } else {
+        delete canvas.dataset.beforeHeatmapDeaths;
+        delete canvas.dataset.beforeHeatmapSpotDeaths;
+      }
+      if (heatmapEnabled && splitAfterHeatmap) {
+        canvas.dataset.afterHeatmapDeaths = String(splitAfterHeatmap.totalDeaths);
+        canvas.dataset.afterHeatmapSpotDeaths = String(
+          targetSpotId ? (splitAfterHeatmap.deathsBySpot[targetSpotId] ?? 0) : 0,
+        );
+      } else {
+        delete canvas.dataset.afterHeatmapDeaths;
+        delete canvas.dataset.afterHeatmapSpotDeaths;
+      }
 
       canvas.dataset.frame = String(split.frame);
       canvas.dataset.status = afterState.status;
@@ -347,6 +454,10 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     delete canvas.dataset.afterGrounded;
     delete canvas.dataset.beforeSuccess;
     delete canvas.dataset.afterSuccess;
+    delete canvas.dataset.beforeHeatmapDeaths;
+    delete canvas.dataset.beforeHeatmapSpotDeaths;
+    delete canvas.dataset.afterHeatmapDeaths;
+    delete canvas.dataset.afterHeatmapSpotDeaths;
 
     let replayInfo: ReplayInfo | undefined;
     let inspectInfo: InspectInfo | undefined;
@@ -366,6 +477,7 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
       inspect: inspectInfo,
       trail,
       ghosts: ghostTrails.length > 0 ? ghostTrails : undefined,
+      heatmap: heatmapEnabled ? currentHeatmap : null,
     });
 
     // Minimal run telemetry for accessibility tooling and end-to-end tests.
@@ -384,11 +496,23 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     canvas.dataset.ghosts = String(ghostTrails.length);
     canvas.dataset.runId = mode === 'replay' && replayRun ? replayRun.id : recorder.id;
     canvas.dataset.savedRuns = String(store.list().length);
+    canvas.dataset.heatmap = heatmapEnabled ? (heatmapLoading ? 'loading' : 'on') : 'off';
+    canvas.dataset.heatmapSeed = String(HEATMAP_SEED);
+    canvas.dataset.heatmapDeaths = String(
+      heatmapEnabled ? (currentHeatmap?.totalDeaths ?? 0) : 0,
+    );
+    if (heatmapEnabled && currentHeatmap) {
+      canvas.dataset.heatmapCells = String(currentHeatmap.cells.length);
+    } else {
+      delete canvas.dataset.heatmapCells;
+    }
   }
 
   function startLiveRun(): void {
     mode = 'play';
     split = null;
+    splitBeforeHeatmap = null;
+    splitAfterHeatmap = null;
     replayRun = null;
     replayFrame = 0;
     deathReview = null;
@@ -406,6 +530,8 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
   function startReplay(run: Run): void {
     mode = 'replay';
     split = null;
+    splitBeforeHeatmap = null;
+    splitAfterHeatmap = null;
     replayRun = run;
     replayFrame = 0;
     deathReview = null;
@@ -476,6 +602,8 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     held.clear();
     mode = 'play';
     split = null;
+    splitBeforeHeatmap = null;
+    splitAfterHeatmap = null;
     replayRun = null;
     replayFrame = 0;
     deathReview = null;
@@ -488,7 +616,11 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     store.add(run);
     options.onRunsChanged?.(store.list());
     beginDeathReview(run);
-    publish();
+    if (heatmapEnabled) {
+      void refreshHeatmap();
+    } else {
+      publish();
+    }
   }
 
   function scrubTo(frame: number): void {
@@ -517,6 +649,23 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
 
   function setParams(params: MechanicsParams): void {
     currentParams = { ...params };
+    if (heatmapEnabled && mode !== 'split') {
+      void refreshHeatmap();
+    }
+  }
+
+  function setHeatmapEnabled(enabled: boolean): void {
+    heatmapEnabled = enabled;
+    if (!enabled) {
+      heatmapToken += 1;
+      heatmapLoading = false;
+      currentHeatmap = null;
+      splitBeforeHeatmap = null;
+      splitAfterHeatmap = null;
+      publish();
+      return;
+    }
+    void refreshHeatmap();
   }
 
   function startSplitReplay(request: SplitReplayRequest): void {
@@ -556,8 +705,13 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     };
     mode = 'split';
     replayRun = null;
+    splitBeforeHeatmap = null;
+    splitAfterHeatmap = null;
     held.clear();
     accumulator = 0;
+    if (heatmapEnabled) {
+      void refreshHeatmap();
+    }
     publish();
   }
 
@@ -566,9 +720,15 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
       return;
     }
     split = null;
+    splitBeforeHeatmap = null;
+    splitAfterHeatmap = null;
     mode = 'play';
     accumulator = 0;
-    publish();
+    if (heatmapEnabled) {
+      void refreshHeatmap();
+    } else {
+      publish();
+    }
   }
 
   function onKeyDown(event: KeyboardEvent): void {
@@ -734,10 +894,12 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     scrubTo,
     setGhostTrails,
     setParams,
+    setHeatmapEnabled,
     startSplitReplay,
     stopSplitReplay,
     destroy(): void {
       destroyed = true;
+      heatmapToken += 1;
       cancelAnimationFrame(rafId);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
