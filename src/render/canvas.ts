@@ -8,6 +8,7 @@ import {
   type SimState,
   type SpotId,
 } from '../engine';
+import type { TimingWindow } from '../sim/types';
 import { STAGE_HEIGHT, STAGE_WIDTH } from './stage';
 
 const FONT_UI = '"Segoe UI", system-ui, sans-serif';
@@ -43,6 +44,26 @@ export interface RenderOptions {
   trail?: readonly TrailPoint[];
   /** Up to 30 translucent ghost trails from the debug simulation. */
   ghosts?: readonly GhostTrail[];
+  /** Used inside split panes: draw the world only, without debug/banners. */
+  compact?: boolean;
+}
+
+export interface SplitPaneStats {
+  label: string;
+  accent: string;
+  subtitle?: string;
+  statusText: string;
+  successByPersona: ReadonlyArray<{ label: string; rate: number }>;
+  timingWindow: TimingWindow;
+}
+
+export interface SplitRenderOptions {
+  frame: number;
+  totalFrames: number;
+  beforeState: SimState;
+  afterState: SimState;
+  before: SplitPaneStats;
+  after: SplitPaneStats;
 }
 
 /**
@@ -87,17 +108,19 @@ export function renderGame(
   if (state.status !== 'dead') {
     drawPlayer(ctx, state);
   }
-  drawDebugOverlay(ctx, state);
-  drawControlsHint(ctx, options.replay ? 'replay' : options.inspect ? 'inspect' : 'live');
-  if (options.replay) {
-    drawReplayBadge(ctx, options.replay);
-  }
-  if (options.inspect) {
-    drawInspectBadge(ctx, options.inspect);
-  }
+  if (!options.compact) {
+    drawDebugOverlay(ctx, state);
+    drawControlsHint(ctx, options.replay ? 'replay' : options.inspect ? 'inspect' : 'live');
+    if (options.replay) {
+      drawReplayBadge(ctx, options.replay);
+    }
+    if (options.inspect) {
+      drawInspectBadge(ctx, options.inspect);
+    }
 
-  if (state.status !== 'running') {
-    drawBanner(ctx, state.status, Boolean(options.inspect));
+    if (state.status !== 'running') {
+      drawBanner(ctx, state.status, Boolean(options.inspect));
+    }
   }
 }
 
@@ -550,6 +573,230 @@ function drawInspectBadge(ctx: CanvasRenderingContext2D, inspect: InspectInfo): 
   ctx.fillText(frameText, x + paddingX + labelWidth + gap, textY);
 
   ctx.restore();
+}
+
+function drawSplitPane(
+  ctx: CanvasRenderingContext2D,
+  paneX: number,
+  state: SimState,
+  level: Level,
+): void {
+  const halfWidth = STAGE_WIDTH / 2;
+  const paneHeight = STAGE_HEIGHT / 2;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(paneX, 0, halfWidth, paneHeight);
+  ctx.clip();
+  ctx.translate(paneX, 0);
+  ctx.scale(halfWidth / STAGE_WIDTH, paneHeight / STAGE_HEIGHT);
+  renderGame(ctx, state, level, { compact: true });
+  ctx.restore();
+}
+
+function drawSplitPaneHeader(
+  ctx: CanvasRenderingContext2D,
+  paneX: number,
+  stats: SplitPaneStats,
+  frame: number,
+  totalFrames: number,
+): void {
+  const halfWidth = STAGE_WIDTH / 2;
+  const paneHeight = STAGE_HEIGHT / 2;
+
+  ctx.save();
+
+  // Accent strip at the bottom of the game view.
+  ctx.fillStyle = stats.accent;
+  ctx.globalAlpha = 0.75;
+  ctx.fillRect(paneX, paneHeight - 2, halfWidth, 2);
+  ctx.globalAlpha = 1;
+
+  ctx.font = `800 12px ${FONT_UI}`;
+  const labelWidth = ctx.measureText(stats.label).width;
+  const badgeWidth = labelWidth + 22;
+  const badgeX = paneX + 12;
+  const badgeY = 10;
+  const badgeHeight = 26;
+
+  ctx.fillStyle = 'rgba(4, 9, 15, 0.86)';
+  ctx.strokeStyle = stats.accent;
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.roundRect(badgeX, badgeY, badgeWidth, badgeHeight, 13);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = stats.accent;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(stats.label, badgeX + 11, badgeY + badgeHeight / 2 + 0.5);
+
+  if (stats.subtitle) {
+    ctx.font = `600 10px ${FONT_UI}`;
+    ctx.fillStyle = 'rgba(214, 232, 240, 0.72)';
+    ctx.fillText(stats.subtitle, badgeX + badgeWidth + 10, badgeY + badgeHeight / 2 + 0.5);
+  }
+
+  ctx.font = `600 10px ${FONT_MONO}`;
+  ctx.textAlign = 'right';
+  ctx.fillStyle = 'rgba(214, 232, 240, 0.66)';
+  ctx.fillText(
+    `FRAME ${frame} / ${totalFrames}`,
+    paneX + halfWidth - 12,
+    badgeY + badgeHeight / 2 + 0.5,
+  );
+
+  ctx.restore();
+}
+
+function drawSplitPaneStats(
+  ctx: CanvasRenderingContext2D,
+  paneX: number,
+  stats: SplitPaneStats,
+): void {
+  const halfWidth = STAGE_WIDTH / 2;
+  const top = STAGE_HEIGHT / 2;
+
+  ctx.save();
+
+  // Pane status line.
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.font = `800 13px ${FONT_UI}`;
+  ctx.fillStyle = stats.accent;
+  ctx.fillText(stats.statusText, paneX + 18, top + 22);
+
+  if (stats.subtitle) {
+    ctx.font = `500 10.5px ${FONT_UI}`;
+    ctx.fillStyle = 'rgba(138, 160, 173, 0.9)';
+    ctx.fillText(stats.subtitle, paneX + 18, top + 40);
+  }
+
+  // Success rate per persona.
+  ctx.font = `700 9.5px ${FONT_UI}`;
+  ctx.fillStyle = 'rgba(138, 160, 173, 0.9)';
+  ctx.fillText('SUCCESS RATE · 300 GHOSTS PER PERSONA', paneX + 18, top + 62);
+
+  stats.successByPersona.forEach((entry, index) => {
+    const y = top + 86 + index * 25;
+    const rate = Math.max(0, Math.min(1, entry.rate));
+
+    ctx.font = `600 12px ${FONT_UI}`;
+    ctx.fillStyle = '#d7eef5';
+    ctx.fillText(entry.label, paneX + 18, y);
+
+    const barX = paneX + 100;
+    const barWidth = 190;
+    const barHeight = 10;
+    ctx.fillStyle = 'rgba(148, 197, 214, 0.12)';
+    ctx.beginPath();
+    ctx.roundRect(barX, y - barHeight / 2, barWidth, barHeight, 5);
+    ctx.fill();
+
+    if (rate > 0) {
+      ctx.fillStyle = stats.accent;
+      ctx.globalAlpha = 0.9;
+      ctx.beginPath();
+      ctx.roundRect(barX, y - barHeight / 2, Math.max(3, barWidth * rate), barHeight, 5);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.font = `700 11.5px ${FONT_MONO}`;
+    ctx.fillStyle = '#e6f1f5';
+    ctx.fillText(`${(entry.rate * 100).toFixed(1)}%`, paneX + 304, y);
+  });
+
+  // Timing window in frames.
+  const window = stats.timingWindow;
+  ctx.font = `700 9.5px ${FONT_UI}`;
+  ctx.fillStyle = 'rgba(138, 160, 173, 0.9)';
+  ctx.fillText('TIMING WINDOW', paneX + 18, top + 158);
+
+  let windowText = 'none (0 frames)';
+  if (window.offsets.length > 0) {
+    const first = window.offsets[0];
+    const last = window.offsets[window.offsets.length - 1];
+    windowText = `${window.width} frames (${first > 0 ? `+${first}` : first}..${
+      last > 0 ? `+${last}` : last
+    })`;
+  }
+  ctx.font = `600 12px ${FONT_MONO}`;
+  ctx.fillStyle = '#e6f1f5';
+  ctx.fillText(windowText, paneX + 18, top + 177);
+
+  const offsets = new Set(window.offsets);
+  const stripX = paneX + 18;
+  const stripY = top + 188;
+  const cellWidth = 10;
+  const cellHeight = 14;
+  for (let offset = -12; offset <= 12; offset += 1) {
+    const cellX = stripX + (offset + 12) * cellWidth;
+    const ok = offsets.has(offset);
+    ctx.fillStyle = ok ? stats.accent : 'rgba(148, 197, 214, 0.12)';
+    ctx.globalAlpha = ok ? 0.92 : 1;
+    ctx.beginPath();
+    ctx.roundRect(cellX, stripY, cellWidth - 1.5, cellHeight, 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.font = `600 9px ${FONT_MONO}`;
+  ctx.fillStyle = 'rgba(138, 160, 173, 0.8)';
+  ctx.textAlign = 'center';
+  ctx.fillText('-12', stripX + 10, top + 214);
+  ctx.fillText('0', stripX + 12.5 * cellWidth, top + 214);
+  ctx.fillText('+12', stripX + 24.5 * cellWidth, top + 214);
+  ctx.textAlign = 'left';
+
+  // Keep the pane's right edge visually separated.
+  ctx.strokeStyle = 'rgba(148, 197, 214, 0.14)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(paneX + halfWidth - 0.5, top);
+  ctx.lineTo(paneX + halfWidth - 0.5, STAGE_HEIGHT);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/** Render the BEFORE/AFTER split replay: two synced panes with per-persona stats. */
+export function renderSplit(
+  ctx: CanvasRenderingContext2D,
+  level: Level,
+  options: SplitRenderOptions,
+): void {
+  const halfWidth = STAGE_WIDTH / 2;
+  const top = STAGE_HEIGHT / 2;
+
+  ctx.save();
+  const bottom = ctx.createLinearGradient(0, top, 0, STAGE_HEIGHT);
+  bottom.addColorStop(0, '#081019');
+  bottom.addColorStop(1, '#04070c');
+  ctx.fillStyle = bottom;
+  ctx.fillRect(0, top, STAGE_WIDTH, STAGE_HEIGHT - top);
+  ctx.restore();
+
+  drawSplitPane(ctx, 0, options.beforeState, level);
+  drawSplitPane(ctx, halfWidth, options.afterState, level);
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(148, 197, 214, 0.25)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(halfWidth - 0.5, 0);
+  ctx.lineTo(halfWidth - 0.5, STAGE_HEIGHT);
+  ctx.moveTo(0, top - 0.5);
+  ctx.lineTo(STAGE_WIDTH, top - 0.5);
+  ctx.stroke();
+  ctx.restore();
+
+  drawSplitPaneHeader(ctx, 0, options.before, options.frame, options.totalFrames);
+  drawSplitPaneHeader(ctx, halfWidth, options.after, options.frame, options.totalFrames);
+
+  drawSplitPaneStats(ctx, 0, options.before);
+  drawSplitPaneStats(ctx, halfWidth, options.after);
 }
 
 function drawBanner(

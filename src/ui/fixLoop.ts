@@ -1,0 +1,802 @@
+import type { MechanicsParams, Run, SimEvent, SpotId } from '../engine';
+import {
+  applyPatchParams,
+  averagePersonaSuccess,
+  evaluateContracts,
+  evaluateRegressions,
+  metricsKey,
+  paramSchemaForNexus,
+  selectBestEvaluation,
+  type FixPatch,
+  type FixProposal,
+  type PatchEvaluation,
+} from '../sim/evaluate';
+import { runGhostBatch } from '../sim/ghostPool';
+import { PERSONA_IDS, type PersonaId } from '../sim/personas';
+import type { GhostMetrics } from '../sim/types';
+import type { DeathReview } from './deathReview';
+import type { FixOutcome } from './fixTypes';
+import type { SidePanelHandle } from './panels';
+import type { RunStore, SavedTest } from './runStore';
+import { measureLedgeJump, type LedgeJumpBracket } from './timeline';
+
+export const FIX_LOOP_GHOST_COUNT = 300;
+export const FIX_LOOP_SEED = 20261216;
+export const FIX_LOOP_MAX_ROUNDS = 3;
+export const FIX_LOOP_BUDGET_MS = 20_000;
+
+interface NexusMeta {
+  servedModel: string;
+  latencyMs: number;
+  promptTokens?: number;
+  completionTokens?: number;
+}
+
+interface DiagnoseResponse extends NexusMeta {
+  diagnosis: string;
+  feelTerms: string[];
+}
+
+interface ProposeResponse extends NexusMeta, FixProposal {}
+
+export interface FixLoopOptions {
+  runStore: RunStore;
+  panel: SidePanelHandle;
+  getCurrentParams: () => MechanicsParams;
+  applyCurrentParams: (params: MechanicsParams) => void;
+  onSplit: (outcome: FixOutcome) => void;
+  onStopSplit: () => void;
+}
+
+export interface FixLoopHandle {
+  submit(review: DeathReview, request: string): void;
+  tryAgain(): void;
+  accept(): void;
+  revert(): void;
+  cancel(): void;
+  destroy(): void;
+}
+
+class CancelledError extends Error {}
+
+class TimeoutError extends Error {}
+
+function findDeathSpot(run: Run): SpotId | null {
+  if (run.deathSpotId) {
+    return run.deathSpotId;
+  }
+  for (let index = run.events.length - 1; index >= 0; index -= 1) {
+    const event = run.events[index];
+    if (event.type === 'died' && event.spotId) {
+      return event.spotId;
+    }
+  }
+  return null;
+}
+
+function extractRegressionSpots(tests: readonly SavedTest[]): SpotId[] {
+  const spots = new Set<SpotId>();
+  for (const test of tests) {
+    const spot = findDeathSpot(test.run);
+    if (spot) {
+      spots.add(spot);
+    }
+  }
+  return [...spots];
+}
+
+function formatEvent(event: SimEvent): string {
+  switch (event.type) {
+    case 'left_ground':
+      return `left_ground@${event.frame} x=${event.x.toFixed(1)}`;
+    case 'died':
+      return `died@${event.frame} cause=${event.cause} spot=${event.spotId ?? 'none'}`;
+    case 'reached_goal':
+      return `reached_goal@${event.frame}`;
+    default:
+      return `${event.type}@${event.frame}`;
+  }
+}
+
+function buildMeasuredFacts(
+  review: DeathReview,
+  bracket: LedgeJumpBracket | null,
+  spotId: SpotId,
+): string[] {
+  const facts: string[] = [];
+  const cause = review.cause ?? 'fall';
+  facts.push(`Died at ${spotId} on frame ${review.deathFrame} (cause: ${cause}).`);
+
+  if (bracket) {
+    facts.push(
+      `Timeline: left_ground at frame ${bracket.leftGroundFrame}, jump_pressed at frame ${bracket.jumpPressedFrame} — ${bracket.label}.`,
+    );
+  } else {
+    let leftGroundFrame: number | null = null;
+    for (const event of review.run.events) {
+      if (event.type === 'left_ground' && event.frame <= review.deathFrame) {
+        leftGroundFrame = event.frame;
+      }
+    }
+    if (leftGroundFrame !== null) {
+      facts.push(
+        `Timeline: last left_ground at frame ${leftGroundFrame}; no jump press after leaving the ledge before death.`,
+      );
+    }
+  }
+
+  const jumpStarts = review.run.events
+    .filter(
+      (event): event is Extract<SimEvent, { type: 'jump_started' }> =>
+        event.type === 'jump_started' && event.frame <= review.deathFrame,
+    )
+    .map((event) => event.frame);
+  if (jumpStarts.length === 0) {
+    facts.push('No jump_started event occurred before death.');
+  } else {
+    facts.push(
+      `jump_started at frame${jumpStarts.length === 1 ? '' : 's'} ${jumpStarts.join(', ')}.`,
+    );
+  }
+
+  const died = review.run.events.find(
+    (event): event is Extract<SimEvent, { type: 'died' }> =>
+      event.type === 'died' && event.frame <= review.deathFrame,
+  );
+  if (died) {
+    facts.push(`died event at frame ${died.frame}.`);
+  }
+
+  const startFrame = Math.max(0, review.deathFrame - 179);
+  const recent = review.run.events.filter(
+    (event) => event.frame >= startFrame && event.frame <= review.deathFrame,
+  );
+  facts.push(
+    `Last 3 s timeline (frames ${startFrame}..${review.deathFrame}) contains ${recent.length} event${
+      recent.length === 1 ? '' : 's'
+    }.`,
+  );
+
+  return facts;
+}
+
+function buildBaselineMetrics(cache: Map<string, GhostMetrics>, spotId: SpotId): unknown {
+  const personas: Record<string, unknown> = {};
+  for (const persona of PERSONA_IDS) {
+    const metric = cache.get(metricsKey(spotId, persona));
+    if (!metric) {
+      continue;
+    }
+    personas[persona] = {
+      persona,
+      n: metric.n,
+      seed: metric.seed,
+      successRate: metric.successRate,
+      timingWindow: metric.timingWindow,
+      maxJumpHeight: metric.maxJumpHeight,
+      timeToLand: metric.timeToLand,
+      deaths: metric.deaths,
+    };
+  }
+
+  const average = cache.get(metricsKey(spotId, 'average'));
+  const all = PERSONA_IDS.map((persona) => cache.get(metricsKey(spotId, persona))).filter(
+    (metric): metric is GhostMetrics => metric !== undefined,
+  );
+
+  return {
+    spotId,
+    n: FIX_LOOP_GHOST_COUNT,
+    seed: FIX_LOOP_SEED,
+    successRate: average?.successRate ?? 0,
+    timingWindow: average?.timingWindow ?? { offsets: [], width: 0 },
+    maxJumpHeight: all.length > 0 ? Math.max(...all.map((metric) => metric.maxJumpHeight)) : 0,
+    timeToLand: average?.timeToLand ?? 0,
+    deaths: average?.deaths ?? {},
+    personas,
+  };
+}
+
+function toRefineResult(evaluation: PatchEvaluation, patchIndex: number): unknown {
+  return {
+    patchIndex,
+    name: evaluation.patch.name,
+    changes: evaluation.patch.changes,
+    passed: evaluation.passed,
+    averageSuccess: evaluation.averageSuccess,
+    personaSuccess: Object.fromEntries(
+      PERSONA_IDS.map((persona) => [persona, evaluation.personaMetrics[persona].successRate]),
+    ),
+    maxJumpHeight: Math.max(
+      ...PERSONA_IDS.map((persona) => evaluation.personaMetrics[persona].maxJumpHeight),
+    ),
+    timingWindow: evaluation.personaMetrics.average.timingWindow,
+    contracts: evaluation.contracts.map((contract) => ({
+      label: contract.label,
+      passed: contract.passed,
+      actual: contract.actual,
+      actualText: contract.actualText,
+      detail: contract.detail,
+    })),
+    failedContracts: evaluation.contracts
+      .filter((contract) => !contract.passed)
+      .map((contract) => `${contract.label}: ${contract.actualText} (${contract.detail})`),
+    regressions: evaluation.regressions.map((regression) => ({
+      spotId: regression.spotId,
+      passed: regression.passed,
+      beforeRate: regression.beforeRate,
+      afterRate: regression.afterRate,
+      drop: regression.drop,
+      message: regression.message,
+    })),
+    failedRegressions: evaluation.regressions
+      .filter((regression) => !regression.passed)
+      .map((regression) => regression.message),
+  };
+}
+
+export function createFixLoopController(options: FixLoopOptions): FixLoopHandle {
+  let runToken = 0;
+  let activeAbort: AbortController | null = null;
+  let timerId: number | null = null;
+  let lastOutcome: FixOutcome | null = null;
+  let lastReview: DeathReview | null = null;
+  let lastRequest = '';
+
+  function stopTimer(): void {
+    if (timerId !== null) {
+      window.clearInterval(timerId);
+      timerId = null;
+    }
+  }
+
+  async function postNexus<T extends NexusMeta>(
+    step: string,
+    endpoint: string,
+    body: unknown,
+    deadline: number,
+    token: number,
+  ): Promise<T> {
+    const started = performance.now();
+    const remaining = deadline - started;
+    if (remaining <= 0) {
+      throw new TimeoutError('Fix loop exceeded 20 s.');
+    }
+
+    const controller = new AbortController();
+    activeAbort = controller;
+    let timedOut = false;
+    let traceAdded = false;
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, remaining);
+
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      let data: unknown = null;
+      try {
+        data = text ? (JSON.parse(text) as unknown) : null;
+      } catch {
+        data = null;
+      }
+
+      if (!response.ok) {
+        const errorBody = data as {
+          error?: string;
+          details?: string;
+          servedModel?: string;
+          latencyMs?: number;
+          promptTokens?: number;
+          completionTokens?: number;
+        } | null;
+        const message = errorBody?.error
+          ? `${errorBody.error}${errorBody.details ? ` (${errorBody.details})` : ''}`
+          : `Request failed with status ${response.status}`;
+        if (token === runToken) {
+          traceAdded = true;
+          options.panel.addRouterTrace({
+            step,
+            servedModel: errorBody?.servedModel ?? 'error',
+            latencyMs:
+              typeof errorBody?.latencyMs === 'number'
+                ? errorBody.latencyMs
+                : performance.now() - started,
+            ...(typeof errorBody?.promptTokens === 'number'
+              ? { promptTokens: errorBody.promptTokens }
+              : {}),
+            ...(typeof errorBody?.completionTokens === 'number'
+              ? { completionTokens: errorBody.completionTokens }
+              : {}),
+          });
+        }
+        throw new Error(message);
+      }
+
+      if (!data || typeof data !== 'object') {
+        throw new Error('Server returned an invalid JSON response.');
+      }
+
+      const result = data as T;
+      if (typeof result.servedModel !== 'string' || typeof result.latencyMs !== 'number') {
+        throw new Error('Server response is missing router metadata.');
+      }
+
+      if (token === runToken) {
+        traceAdded = true;
+        options.panel.addRouterTrace({
+          step,
+          servedModel: result.servedModel,
+          latencyMs: result.latencyMs,
+          ...(typeof result.promptTokens === 'number'
+            ? { promptTokens: result.promptTokens }
+            : {}),
+          ...(typeof result.completionTokens === 'number'
+            ? { completionTokens: result.completionTokens }
+            : {}),
+        });
+      }
+
+      return result;
+    } catch (error) {
+      if (token !== runToken) {
+        throw new CancelledError();
+      }
+      if (timedOut) {
+        if (!traceAdded) {
+          options.panel.addRouterTrace({
+            step,
+            servedModel: 'error',
+            latencyMs: performance.now() - started,
+          });
+        }
+        throw new TimeoutError('Fix loop exceeded 20 s.');
+      }
+      if (!traceAdded) {
+        options.panel.addRouterTrace({
+          step,
+          servedModel: 'error',
+          latencyMs: performance.now() - started,
+        });
+      }
+      throw error instanceof Error ? error : new Error(String(error));
+    } finally {
+      window.clearTimeout(timer);
+      if (activeAbort === controller) {
+        activeAbort = null;
+      }
+    }
+  }
+
+  async function run(review: DeathReview, request: string): Promise<void> {
+    runToken += 1;
+    const token = runToken;
+    activeAbort?.abort();
+    activeAbort = null;
+    stopTimer();
+
+    const start = performance.now();
+    const deadline = start + FIX_LOOP_BUDGET_MS;
+    const beforeParams: MechanicsParams = { ...options.getCurrentParams() };
+    const runData = review.run;
+    const deathSpotId = review.deathSpotId ?? findDeathSpot(runData);
+
+    lastReview = review;
+    lastRequest = request;
+    lastOutcome = null;
+    options.onStopSplit();
+    options.panel.clearFixResult();
+    options.panel.setFixApplied('none');
+    options.panel.setRequestRunning(true);
+
+    if (!deathSpotId) {
+      options.panel.setRequestRunning(false);
+      options.panel.setFixProgress('This run has no recorded death spot to fix.', 'error');
+      return;
+    }
+
+    const regressionSpots = extractRegressionSpots(options.runStore.listTests());
+    const baselineCache = new Map<string, GhostMetrics>();
+    let simulations = 0;
+    let round = 1;
+    let roundsRun = 0;
+    const allEvaluations: PatchEvaluation[] = [];
+    let diagnosisText = '';
+    let feelTerms: string[] = [];
+
+    options.panel.setFixProgress(null);
+
+    const updateCounter = (): void => {
+      if (token !== runToken) {
+        return;
+      }
+      const elapsedMs = performance.now() - start;
+      options.panel.setFixCounter(
+        `Round ${round} · ${simulations.toLocaleString('en-US')} simulations · ${(
+          elapsedMs / 1000
+        ).toFixed(1)} s`,
+      );
+    };
+
+    updateCounter();
+    timerId = window.setInterval(updateCounter, 100);
+
+    const checkAlive = (): void => {
+      if (token !== runToken) {
+        throw new CancelledError();
+      }
+    };
+
+    const checkDeadline = (): void => {
+      if (performance.now() >= deadline) {
+        throw new TimeoutError('Fix loop exceeded 20 s.');
+      }
+    };
+
+    const ensureBaseline = async (
+      entries: ReadonlyArray<{ spotId: SpotId; persona: PersonaId }>,
+    ): Promise<void> => {
+      const missing = new Map<string, { spotId: SpotId; persona: PersonaId }>();
+      for (const entry of entries) {
+        const key = metricsKey(entry.spotId, entry.persona);
+        if (!baselineCache.has(key) && !missing.has(key)) {
+          missing.set(key, entry);
+        }
+      }
+      if (missing.size === 0) {
+        return;
+      }
+
+      const list = [...missing.values()];
+      const requests = list.map((entry) => ({
+        spotId: entry.spotId,
+        params: beforeParams,
+        persona: entry.persona,
+        n: FIX_LOOP_GHOST_COUNT,
+        seed: FIX_LOOP_SEED,
+      }));
+      const metrics = await runGhostBatch(requests);
+      checkAlive();
+      list.forEach((entry, index) => {
+        baselineCache.set(metricsKey(entry.spotId, entry.persona), metrics[index]);
+      });
+    };
+
+    const evaluatePatch = async (
+      patch: FixPatch,
+      proposal: FixProposal,
+    ): Promise<PatchEvaluation> => {
+      const params = applyPatchParams(beforeParams, patch.changes);
+      const entries = new Map<string, { spotId: SpotId; persona: PersonaId }>();
+
+      for (const persona of PERSONA_IDS) {
+        entries.set(metricsKey(deathSpotId, persona), { spotId: deathSpotId, persona });
+      }
+      for (const contract of proposal.contracts) {
+        const spotId: SpotId = contract.spotId ?? deathSpotId;
+        if (spotId !== deathSpotId) {
+          const personas: PersonaId[] = contract.persona ? [contract.persona] : ['average'];
+          for (const persona of personas) {
+            entries.set(metricsKey(spotId, persona), { spotId, persona });
+          }
+        }
+      }
+      for (const spotId of regressionSpots) {
+        if (spotId !== deathSpotId) {
+          entries.set(metricsKey(spotId, 'average'), { spotId, persona: 'average' });
+        }
+      }
+
+      const list = [...entries.values()];
+      checkAlive();
+      checkDeadline();
+      await ensureBaseline(list);
+      checkAlive();
+      checkDeadline();
+
+      const requests = list.map((entry) => ({
+        spotId: entry.spotId,
+        params,
+        persona: entry.persona,
+        n: FIX_LOOP_GHOST_COUNT,
+        seed: FIX_LOOP_SEED,
+      }));
+      const metricsList = await runGhostBatch(requests);
+      checkAlive();
+
+      const candidateMap = new Map<string, GhostMetrics>();
+      list.forEach((entry, index) => {
+        candidateMap.set(metricsKey(entry.spotId, entry.persona), metricsList[index]);
+      });
+
+      const getCandidate = (spotId: SpotId, persona: PersonaId) =>
+        candidateMap.get(metricsKey(spotId, persona));
+      const getBaseline = (spotId: SpotId, persona: PersonaId) =>
+        baselineCache.get(metricsKey(spotId, persona));
+
+      const contracts = evaluateContracts(
+        proposal.contracts,
+        deathSpotId,
+        getCandidate,
+        getBaseline,
+      );
+      const regressions = evaluateRegressions(regressionSpots, getBaseline, getCandidate);
+      const personaMetrics = Object.fromEntries(
+        PERSONA_IDS.map((persona) => [
+          persona,
+          candidateMap.get(metricsKey(deathSpotId, persona)) as GhostMetrics,
+        ]),
+      ) as Record<PersonaId, GhostMetrics>;
+      const averageSuccess = averagePersonaSuccess(personaMetrics);
+      const passed =
+        contracts.every((contract) => contract.passed) &&
+        regressions.every((regression) => regression.passed);
+
+      return {
+        patch,
+        params,
+        patchNotes: proposal.patchNotes,
+        personaMetrics,
+        averageSuccess,
+        contracts,
+        regressions,
+        passed,
+        simulatedGhosts: requests.reduce((sum, entry) => sum + entry.n, 0),
+      };
+    };
+
+    const buildOutcome = (
+      evaluation: PatchEvaluation,
+      roundsCount: number,
+      elapsedMs: number,
+    ): FixOutcome => {
+      const beforeMetrics = Object.fromEntries(
+        PERSONA_IDS.map((persona) => [
+          persona,
+          baselineCache.get(metricsKey(deathSpotId, persona)) as GhostMetrics,
+        ]),
+      ) as Record<PersonaId, GhostMetrics>;
+
+      return {
+        run: runData,
+        request,
+        diagnosis: diagnosisText,
+        feelTerms,
+        patchName: evaluation.patch.name,
+        patchRationale: evaluation.patch.rationale,
+        patchNotes: evaluation.patchNotes,
+        patchChanges: evaluation.patch.changes,
+        beforeParams,
+        afterParams: evaluation.params,
+        contracts: evaluation.contracts,
+        regressions: evaluation.regressions,
+        beforeMetrics,
+        afterMetrics: evaluation.personaMetrics,
+        passed: evaluation.passed,
+        rounds: roundsCount,
+        simulations,
+        elapsedMs,
+        spotId: deathSpotId,
+      };
+    };
+
+    let selected: PatchEvaluation | null = null;
+
+    try {
+      const bracket = measureLedgeJump(runData.events, review.deathFrame);
+      const measuredFacts = buildMeasuredFacts(review, bracket, deathSpotId);
+      const startFrame = Math.max(0, review.deathFrame - 179);
+      const eventSummary = runData.events
+        .filter((event) => event.frame >= startFrame && event.frame <= review.deathFrame)
+        .map(formatEvent);
+
+      options.panel.setFixProgress('Calling /api/diagnose…');
+      const [diagnose] = await Promise.all([
+        postNexus<DiagnoseResponse>(
+          'diagnose',
+          '/api/diagnose',
+          {
+            request,
+            spotId: deathSpotId,
+            cause: review.cause ?? 'fall',
+            measuredFacts,
+            eventSummary,
+            params: beforeParams,
+          },
+          deadline,
+          token,
+        ),
+        ensureBaseline(PERSONA_IDS.map((persona) => ({ spotId: deathSpotId, persona }))),
+      ]);
+      checkAlive();
+      diagnosisText = diagnose.diagnosis;
+      feelTerms = Array.isArray(diagnose.feelTerms) ? diagnose.feelTerms : [];
+      options.panel.setFixProgress(`Diagnosed: ${diagnosisText}`);
+
+      checkDeadline();
+      options.panel.setFixProgress('Calling /api/propose…');
+      let proposal = await postNexus<ProposeResponse>(
+        'propose',
+        '/api/propose',
+        {
+          request,
+          diagnosis: diagnosisText,
+          params: beforeParams,
+          paramSchema: paramSchemaForNexus(),
+          spotId: deathSpotId,
+          baselineMetrics: buildBaselineMetrics(baselineCache, deathSpotId),
+        },
+        deadline,
+        token,
+      );
+      checkAlive();
+
+      while (true) {
+        updateCounter();
+        options.panel.setFixProgress(
+          `Round ${round}: simulating ${proposal.patches.length} patches…`,
+        );
+        const roundEvaluations: PatchEvaluation[] = [];
+
+        for (let index = 0; index < proposal.patches.length; index += 1) {
+          checkAlive();
+          checkDeadline();
+          const evaluation = await evaluatePatch(proposal.patches[index], proposal);
+          checkAlive();
+          simulations += evaluation.simulatedGhosts;
+          updateCounter();
+          roundEvaluations.push(evaluation);
+          allEvaluations.push(evaluation);
+          options.panel.setFixProgress(
+            `Round ${round}: tested ${index + 1}/${proposal.patches.length} patches · ${
+              evaluation.patch.name
+            }`,
+          );
+        }
+
+        roundsRun = round;
+        const passing = roundEvaluations.filter((evaluation) => evaluation.passed);
+        if (passing.length > 0) {
+          selected = selectBestEvaluation(passing);
+          break;
+        }
+
+        if (round >= FIX_LOOP_MAX_ROUNDS || performance.now() >= deadline) {
+          selected = selectBestEvaluation(allEvaluations);
+          break;
+        }
+
+        const nextRound = round + 1;
+        checkDeadline();
+        options.panel.setFixProgress(`Round ${round}: no patch passed — calling /api/refine…`);
+        proposal = await postNexus<ProposeResponse>(
+          'refine',
+          '/api/refine',
+          {
+            request,
+            previousPatches: proposal.patches,
+            results: roundEvaluations.map((evaluation, index) =>
+              toRefineResult(evaluation, index),
+            ),
+            round: nextRound,
+            paramSchema: paramSchemaForNexus(),
+          },
+          deadline,
+          token,
+        );
+        checkAlive();
+        round = nextRound;
+        updateCounter();
+      }
+
+      if (!selected) {
+        throw new Error('No patches were evaluated.');
+      }
+
+      const elapsedMs = performance.now() - start;
+      stopTimer();
+      options.panel.setFixCounter(
+        `Round ${roundsRun} · ${simulations.toLocaleString('en-US')} simulations · ${(
+          elapsedMs / 1000
+        ).toFixed(1)} s`,
+      );
+      options.panel.setFixProgress(null);
+      options.panel.setRequestRunning(false);
+
+      const outcome = buildOutcome(selected, roundsRun, elapsedMs);
+      lastOutcome = outcome;
+      options.panel.showFixResult(outcome);
+      options.panel.setFixApplied('none');
+      options.onSplit(outcome);
+    } catch (error) {
+      if (token !== runToken || error instanceof CancelledError) {
+        return;
+      }
+
+      const elapsedMs = performance.now() - start;
+      stopTimer();
+      options.panel.setRequestRunning(false);
+      const isTimeout =
+        error instanceof TimeoutError ||
+        (error instanceof Error && /timed out|20 s|time budget/i.test(error.message));
+
+      if (isTimeout && allEvaluations.length > 0 && diagnosisText) {
+        selected = selectBestEvaluation(allEvaluations);
+        if (selected) {
+          const outcome = buildOutcome(selected, roundsRun || round, elapsedMs);
+          lastOutcome = outcome;
+          options.panel.setFixCounter(
+            `Round ${roundsRun || round} · ${simulations.toLocaleString(
+              'en-US',
+            )} simulations · ${(elapsedMs / 1000).toFixed(1)} s`,
+          );
+          options.panel.showFixResult(outcome);
+          options.panel.setFixApplied('none');
+          options.panel.setFixProgress(
+            'Stopped at 20 s — closest patch shown as failed.',
+            'error',
+          );
+          options.onSplit(outcome);
+          return;
+        }
+      }
+
+      const message = error instanceof Error ? error.message : String(error);
+      options.panel.setFixCounter(
+        `Round ${round} · ${simulations.toLocaleString('en-US')} simulations · ${(
+          elapsedMs / 1000
+        ).toFixed(1)} s`,
+      );
+      options.panel.setFixProgress(
+        isTimeout
+          ? 'Fix loop stopped after 20 s before a patch could be evaluated.'
+          : `Fix loop failed: ${message}`,
+        'error',
+      );
+    }
+  }
+
+  function cancel(): void {
+    runToken += 1;
+    activeAbort?.abort();
+    activeAbort = null;
+    stopTimer();
+    options.panel.setRequestRunning(false);
+  }
+
+  return {
+    submit(review: DeathReview, request: string): void {
+      void run(review, request);
+    },
+    tryAgain(): void {
+      if (!lastReview || !lastRequest) {
+        return;
+      }
+      void run(lastReview, lastRequest);
+    },
+    accept(): void {
+      if (!lastOutcome) {
+        return;
+      }
+      options.applyCurrentParams(lastOutcome.afterParams);
+      options.panel.setFixApplied('accepted');
+    },
+    revert(): void {
+      if (!lastOutcome) {
+        return;
+      }
+      options.applyCurrentParams(lastOutcome.beforeParams);
+      options.panel.setFixApplied('reverted');
+    },
+    cancel,
+    destroy(): void {
+      cancel();
+    },
+  };
+}

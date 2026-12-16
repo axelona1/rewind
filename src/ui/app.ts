@@ -1,14 +1,18 @@
-import { LEVEL } from '../engine';
+import { LEVEL, type MechanicsParams } from '../engine';
 import { STAGE_HEIGHT, STAGE_WIDTH } from '../render/stage';
+import { createFixLoopController, type FixLoopHandle } from './fixLoop';
 import { startGame, type GameHandle } from './game';
 import { createGhostDebug, type GhostDebugHandle } from './ghostDebug';
 import { createSidePanel } from './panels';
+import { loadCurrentParams, saveCurrentParams } from './paramsStore';
 import { RunStore } from './runStore';
+import { createSplitSummary } from './splitSummary';
 import { createTimeline, type TimelineHandle } from './timeline';
 
 let activeGame: GameHandle | null = null;
 let activeTimeline: TimelineHandle | null = null;
 let activeGhostDebug: GhostDebugHandle | null = null;
+let activeFixLoop: FixLoopHandle | null = null;
 
 export function mountApp(root: HTMLElement): void {
   activeGame?.destroy();
@@ -17,9 +21,12 @@ export function mountApp(root: HTMLElement): void {
   activeTimeline = null;
   activeGhostDebug?.destroy();
   activeGhostDebug = null;
+  activeFixLoop?.destroy();
+  activeFixLoop = null;
   root.replaceChildren();
 
   const runStore = new RunStore();
+  let currentParams: MechanicsParams = loadCurrentParams();
 
   const shell = document.createElement('div');
   shell.className = 'app-shell';
@@ -42,7 +49,7 @@ export function mountApp(root: HTMLElement): void {
 
   const status = document.createElement('span');
   status.className = 'pill';
-  status.textContent = 'P5 · Nexus API';
+  status.textContent = 'P6 · Fix loop';
 
   topbar.append(brand, status);
 
@@ -64,7 +71,8 @@ export function mountApp(root: HTMLElement): void {
   canvas.textContent = `REWIND stage (${STAGE_WIDTH} × ${STAGE_HEIGHT})`;
 
   stageFrame.append(canvas);
-  stageColumn.append(stageFrame);
+  const splitSummary = createSplitSummary();
+  stageColumn.append(stageFrame, splitSummary.element);
 
   const timeline = createTimeline({
     onScrub: (frame) => activeGame?.scrubTo(frame),
@@ -72,6 +80,7 @@ export function mountApp(root: HTMLElement): void {
   activeTimeline = timeline;
 
   const debugHost = document.createElement('div');
+  let fixLoop: FixLoopHandle | null = null;
 
   const sidePanel = createSidePanel(LEVEL, {
     runStore,
@@ -79,7 +88,41 @@ export function mountApp(root: HTMLElement): void {
     onReplay: () => activeGame?.replayLast(),
     runs: runStore.list(),
     debugPanel: debugHost,
+    onSubmitRequest: (review, request) => fixLoop?.submit(review, request),
+    onAcceptPatch: () => fixLoop?.accept(),
+    onRevertPatch: () => fixLoop?.revert(),
+    onTryAgain: () => fixLoop?.tryAgain(),
   });
+
+  const applyCurrentParams = (params: MechanicsParams): void => {
+    currentParams = { ...params };
+    saveCurrentParams(currentParams);
+    activeGame?.setParams(currentParams);
+  };
+
+  fixLoop = createFixLoopController({
+    runStore,
+    panel: sidePanel,
+    getCurrentParams: () => ({ ...currentParams }),
+    applyCurrentParams,
+    onSplit: (outcome) => {
+      activeGame?.startSplitReplay({
+        run: outcome.run,
+        beforeParams: outcome.beforeParams,
+        afterParams: outcome.afterParams,
+        spotId: outcome.spotId,
+        beforeMetrics: outcome.beforeMetrics,
+        afterMetrics: outcome.afterMetrics,
+        patchName: outcome.patchName,
+      });
+      splitSummary.show(outcome);
+    },
+    onStopSplit: () => {
+      activeGame?.stopSplitReplay();
+      splitSummary.hide();
+    },
+  });
+  activeFixLoop = fixLoop;
 
   const ghostDebug = createGhostDebug({
     onResult: (metrics) => activeGame?.setGhostTrails(metrics),
@@ -94,9 +137,12 @@ export function mountApp(root: HTMLElement): void {
   root.append(shell);
 
   activeGame = startGame(canvas, {
+    params: currentParams,
     runStore,
     onRunsChanged: (runs) => sidePanel.setRuns(runs),
     onDeathReview: (review) => {
+      fixLoop?.cancel();
+      splitSummary.hide();
       timeline.setReview(review);
       sidePanel.setDeathReview(review);
       ghostDebug.setOpen(review === null);
@@ -112,6 +158,8 @@ export function mountApp(root: HTMLElement): void {
       activeTimeline = null;
       activeGhostDebug?.destroy();
       activeGhostDebug = null;
+      activeFixLoop?.destroy();
+      activeFixLoop = null;
     });
   }
 }

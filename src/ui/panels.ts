@@ -1,6 +1,8 @@
-import type { Level, Run } from '../engine';
+import type { Level, MechanicsParams, Run } from '../engine';
+import { formatNumber } from '../sim/evaluate';
 import { createButton } from './buttons';
 import type { DeathReview } from './deathReview';
+import type { FixAppliedState, FixOutcome } from './fixTypes';
 import { MAX_SAVED_RUNS, RunStore } from './runStore';
 
 export interface SidePanelOptions {
@@ -10,6 +12,10 @@ export interface SidePanelOptions {
   runStore: RunStore;
   /** Optional debug section rendered at the top of the panel body. */
   debugPanel?: HTMLElement;
+  onSubmitRequest?: (review: DeathReview, request: string) => void;
+  onAcceptPatch?: () => void;
+  onRevertPatch?: () => void;
+  onTryAgain?: () => void;
 }
 
 export interface RouterTraceEntry {
@@ -25,6 +31,12 @@ export interface SidePanelHandle {
   setRuns(runs: readonly Run[]): void;
   setDeathReview(review: DeathReview | null): void;
   addRouterTrace(entry: RouterTraceEntry): void;
+  setFixCounter(text: string | null): void;
+  setFixProgress(text: string | null, tone?: 'neutral' | 'error' | 'success'): void;
+  showFixResult(outcome: FixOutcome): void;
+  clearFixResult(): void;
+  setFixApplied(state: FixAppliedState): void;
+  setRequestRunning(running: boolean): void;
 }
 
 const CONTROLS: ReadonlyArray<{ keys: string; action: string; hint?: string }> = [
@@ -213,6 +225,22 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
 
   form.append(requestLabel, textarea, chipRow, submitButton, feedback);
 
+  const fixCounter = document.createElement('p');
+  fixCounter.className = 'fix-counter';
+  fixCounter.dataset.role = 'fix-counter';
+  fixCounter.setAttribute('aria-live', 'polite');
+  fixCounter.hidden = true;
+
+  const fixProgress = document.createElement('p');
+  fixProgress.className = 'fix-progress';
+  fixProgress.dataset.role = 'fix-progress';
+  fixProgress.setAttribute('aria-live', 'polite');
+  fixProgress.hidden = true;
+
+  const fixResultHost = document.createElement('div');
+  fixResultHost.className = 'fix-result-host';
+  fixResultHost.dataset.role = 'fix-result-host';
+
   const testsSection = document.createElement('section');
   testsSection.className = 'saved-tests-section';
 
@@ -232,7 +260,7 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
   testsList.className = 'saved-tests';
 
   testsSection.append(testsHead, testsList);
-  deathView.append(summary, form, testsSection);
+  deathView.append(summary, form, fixCounter, fixProgress, fixResultHost, testsSection);
 
   // --- Router trace (always at the top of the Inspector) ------------------
   const routerSection = document.createElement('section');
@@ -289,6 +317,8 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
 
   // --- State and behaviour ------------------------------------------------
   let currentReview: DeathReview | null = null;
+  let requestRunning = false;
+  let fixAppliedNote: HTMLElement | null = null;
 
   function hideFeedback(): void {
     feedback.hidden = true;
@@ -309,8 +339,256 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
       return;
     }
     const saved = store.isTestSaved(currentReview.run.id);
-    saveButton.disabled = saved;
+    saveButton.disabled = saved || requestRunning;
     saveButton.textContent = saved ? 'Saved as test' : 'Save as test';
+  }
+
+  function setFixCounter(text: string | null): void {
+    fixCounter.hidden = text === null;
+    fixCounter.textContent = text ?? '';
+  }
+
+  function setFixProgress(
+    text: string | null,
+    tone: 'neutral' | 'error' | 'success' = 'neutral',
+  ): void {
+    fixProgress.hidden = text === null;
+    fixProgress.textContent = text ?? '';
+    fixProgress.className = `fix-progress fix-progress--${tone}`;
+  }
+
+  function clearFixResult(): void {
+    fixResultHost.replaceChildren();
+    fixAppliedNote = null;
+  }
+
+  function setFixApplied(state: FixAppliedState): void {
+    const section = fixResultHost.querySelector<HTMLElement>('.fix-result');
+    if (section) {
+      section.dataset.applied = state;
+    }
+    if (!fixAppliedNote) {
+      return;
+    }
+    if (state === 'none') {
+      fixAppliedNote.hidden = true;
+      fixAppliedNote.textContent = '';
+      fixAppliedNote.className = 'fix-applied';
+      return;
+    }
+    fixAppliedNote.hidden = false;
+    fixAppliedNote.className = `fix-applied fix-applied--${state}`;
+    fixAppliedNote.textContent =
+      state === 'accepted'
+        ? 'Accepted — patch params saved as current.'
+        : 'Reverted — previous params restored.';
+  }
+
+  function showFixResult(outcome: FixOutcome): void {
+    clearFixResult();
+    setFixProgress(null);
+
+    const section = document.createElement('section');
+    section.className = `fix-result fix-result--${outcome.passed ? 'passed' : 'failed'}`;
+    section.dataset.role = 'fix-result';
+    section.dataset.passed = String(outcome.passed);
+    section.dataset.patchName = outcome.patchName;
+    section.dataset.rounds = String(outcome.rounds);
+    section.dataset.simulations = String(outcome.simulations);
+
+    const status = document.createElement('div');
+    status.className = 'fix-result__status';
+    status.dataset.role = 'fix-status';
+    status.textContent = outcome.passed ? 'PASSING PATCH' : 'NO PASSING PATCH — CLOSEST FAILED';
+    const statusMeta = document.createElement('span');
+    statusMeta.className = 'fix-result__meta';
+    statusMeta.textContent = `Round ${outcome.rounds} · ${outcome.simulations.toLocaleString(
+      'en-US',
+    )} simulations · ${(outcome.elapsedMs / 1000).toFixed(1)} s`;
+    status.append(statusMeta);
+
+    const diagnosisBlock = document.createElement('div');
+    diagnosisBlock.className = 'fix-block';
+    const diagnosisTitle = document.createElement('h3');
+    diagnosisTitle.textContent = 'AI diagnosis';
+    const diagnosisText = document.createElement('p');
+    diagnosisText.className = 'fix-diagnosis';
+    diagnosisText.dataset.role = 'diagnosis';
+    diagnosisText.textContent = outcome.diagnosis;
+    diagnosisBlock.append(diagnosisTitle, diagnosisText);
+    if (outcome.feelTerms.length > 0) {
+      const terms = document.createElement('div');
+      terms.className = 'fix-feel-terms';
+      for (const term of outcome.feelTerms) {
+        const chip = document.createElement('span');
+        chip.className = 'fix-feel-term';
+        chip.textContent = term;
+        terms.append(chip);
+      }
+      diagnosisBlock.append(terms);
+    }
+
+    const patchBlock = document.createElement('div');
+    patchBlock.className = 'fix-block';
+    const patchTitle = document.createElement('h3');
+    patchTitle.textContent = 'Patch';
+    const patchName = document.createElement('p');
+    patchName.className = 'fix-patch-name';
+    patchName.dataset.role = 'patch-name';
+    patchName.textContent = outcome.patchName;
+    const rationale = document.createElement('p');
+    rationale.className = 'fix-patch-rationale';
+    rationale.dataset.role = 'patch-rationale';
+    rationale.textContent = outcome.patchRationale;
+    patchBlock.append(patchTitle, patchName, rationale);
+
+    const diffTitle = document.createElement('h3');
+    diffTitle.textContent = 'Changed params';
+    const diffList = document.createElement('ul');
+    diffList.className = 'fix-diff';
+    diffList.dataset.role = 'patch-diff';
+    for (const key of Object.keys(outcome.patchChanges)) {
+      const oldValue = outcome.beforeParams[key as keyof MechanicsParams];
+      const newValue = outcome.afterParams[key as keyof MechanicsParams];
+      const item = document.createElement('li');
+      item.className = 'fix-diff__row';
+      item.dataset.param = key;
+      item.dataset.old = String(oldValue);
+      item.dataset.new = String(newValue);
+
+      const name = document.createElement('code');
+      name.textContent = key;
+      const oldEl = document.createElement('span');
+      oldEl.className = 'fix-diff__old';
+      oldEl.textContent = formatNumber(oldValue);
+      const arrow = document.createElement('span');
+      arrow.className = 'fix-diff__arrow';
+      arrow.textContent = '→';
+      const newEl = document.createElement('span');
+      newEl.className = 'fix-diff__new';
+      newEl.textContent = formatNumber(newValue);
+
+      item.append(name, oldEl, arrow, newEl);
+      diffList.append(item);
+    }
+    patchBlock.append(diffTitle, diffList);
+
+    if (outcome.patchNotes) {
+      const notes = document.createElement('p');
+      notes.className = 'fix-patch-notes';
+      notes.dataset.role = 'patch-notes';
+      notes.textContent = outcome.patchNotes;
+      patchBlock.append(notes);
+    }
+
+    const contractsBlock = document.createElement('div');
+    contractsBlock.className = 'fix-block';
+    const contractsTitle = document.createElement('h3');
+    contractsTitle.textContent = `Contracts (${outcome.contracts.length})`;
+    const contractsList = document.createElement('ul');
+    contractsList.className = 'fix-contracts';
+    contractsList.dataset.role = 'contracts';
+    for (const contract of outcome.contracts) {
+      const item = document.createElement('li');
+      item.className = `fix-contract fix-contract--${contract.passed ? 'pass' : 'fail'}`;
+      item.dataset.role = 'contract';
+      item.dataset.metric = contract.contract.metric;
+      item.dataset.status = contract.passed ? 'pass' : 'fail';
+      if (contract.contract.spotId) {
+        item.dataset.spotId = contract.contract.spotId;
+      }
+      if (contract.contract.persona) {
+        item.dataset.persona = contract.contract.persona;
+      }
+
+      const statusWord = document.createElement('span');
+      statusWord.className = 'fix-contract__status';
+      statusWord.textContent = contract.passed ? 'PASS' : 'FAIL';
+      const icon = document.createElement('span');
+      icon.className = 'fix-contract__icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = contract.passed ? '✓' : '✗';
+      const label = document.createElement('span');
+      label.className = 'fix-contract__label';
+      label.textContent = contract.label;
+      const actual = document.createElement('span');
+      actual.className = 'fix-contract__actual';
+      actual.textContent = contract.actualText;
+      const detail = document.createElement('span');
+      detail.className = 'fix-contract__detail';
+      detail.textContent = contract.detail;
+
+      item.append(statusWord, icon, label, actual, detail);
+      contractsList.append(item);
+    }
+    contractsBlock.append(contractsTitle, contractsList);
+
+    section.append(status, diagnosisBlock, patchBlock, contractsBlock);
+
+    if (outcome.regressions.length > 0) {
+      const regressionBlock = document.createElement('div');
+      regressionBlock.className = 'fix-block';
+      const regressionTitle = document.createElement('h3');
+      regressionTitle.textContent = `Regression checks (${outcome.regressions.length})`;
+      const regressionList = document.createElement('ul');
+      regressionList.className = 'fix-regressions';
+      regressionList.dataset.role = 'regressions';
+      for (const regression of outcome.regressions) {
+        const item = document.createElement('li');
+        item.className = `fix-regression fix-regression--${
+          regression.passed ? 'pass' : 'fail'
+        }`;
+        item.dataset.role = 'regression';
+        item.dataset.spotId = regression.spotId;
+        item.dataset.status = regression.passed ? 'pass' : 'fail';
+        item.textContent = `${regression.passed ? 'PASS' : 'FAIL'} · ${regression.message}`;
+        regressionList.append(item);
+      }
+      regressionBlock.append(regressionTitle, regressionList);
+      section.append(regressionBlock);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'fix-actions';
+
+    const acceptButton = createButton('Accept', { variant: 'primary' });
+    acceptButton.dataset.action = 'accept-patch';
+    acceptButton.addEventListener('click', () => options.onAcceptPatch?.());
+
+    const revertButton = createButton('Revert');
+    revertButton.dataset.action = 'revert-patch';
+    revertButton.addEventListener('click', () => options.onRevertPatch?.());
+
+    const tryAgainButton = createButton('Try again');
+    tryAgainButton.dataset.action = 'try-again';
+    tryAgainButton.addEventListener('click', () => options.onTryAgain?.());
+
+    actions.append(acceptButton, revertButton, tryAgainButton);
+
+    const applied = document.createElement('p');
+    applied.className = 'fix-applied';
+    applied.dataset.role = 'fix-applied';
+    applied.hidden = true;
+    fixAppliedNote = applied;
+
+    section.append(actions, applied);
+    fixResultHost.append(section);
+
+    // Bring the diagnosis, contracts and action buttons into view.
+    const hostTop =
+      fixResultHost.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
+    body.scrollTop = Math.max(0, hostTop - 8);
+  }
+
+  function setRequestRunning(running: boolean): void {
+    requestRunning = running;
+    submitButton.disabled = running;
+    submitButton.textContent = running ? 'Running fix loop…' : 'Submit request';
+    textarea.disabled = running;
+    for (const chip of chipRow.querySelectorAll<HTMLButtonElement>('.chip')) {
+      chip.disabled = running;
+    }
+    updateSaveButton();
   }
 
   function renderSavedTests(): void {
@@ -378,6 +656,10 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
       liveView.hidden = false;
       deathView.hidden = true;
       header.textContent = 'Playtest';
+      setRequestRunning(false);
+      setFixCounter(null);
+      setFixProgress(null);
+      clearFixResult();
       hideFeedback();
       return;
     }
@@ -392,6 +674,10 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
 
     const existing = store.getTest(review.run.id);
     textarea.value = existing?.request ?? '';
+    setRequestRunning(false);
+    setFixCounter(null);
+    setFixProgress(null);
+    clearFixResult();
     hideFeedback();
     renderSavedTests();
     updateSaveButton();
@@ -425,7 +711,7 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (!currentReview) {
+    if (!currentReview || requestRunning) {
       return;
     }
 
@@ -439,7 +725,12 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     store.saveTest(currentReview.run, requestText);
     renderSavedTests();
     updateSaveButton();
-    showFeedback('AI fix coming soon — request saved with this run.', 'success');
+    hideFeedback();
+    if (options.onSubmitRequest) {
+      options.onSubmitRequest(currentReview, requestText);
+    } else {
+      showFeedback('Fix loop is not connected.', 'error');
+    }
   });
 
   let routerCalls = 0;
@@ -481,5 +772,16 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
   setRuns(options.runs ?? []);
   setDeathReview(null);
 
-  return { element: panel, setRuns, setDeathReview, addRouterTrace };
+  return {
+    element: panel,
+    setRuns,
+    setDeathReview,
+    addRouterTrace,
+    setFixCounter,
+    setFixProgress,
+    showFixResult,
+    clearFixResult,
+    setFixApplied,
+    setRequestRunning,
+  };
 }
