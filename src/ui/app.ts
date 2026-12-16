@@ -1,16 +1,17 @@
 import { LEVEL, type MechanicsParams } from '../engine';
 import { PRESETS, type PresetScenario } from '../presets';
 import { STAGE_HEIGHT, STAGE_WIDTH } from '../render/stage';
-import { captureAccessCodeFromUrl } from './accessCode';
+import { captureAccessCodeFromUrl, getAccessCode } from './accessCode';
 import { createAboutDialog } from './about';
 import { createFixLoopController, type FixLoopHandle } from './fixLoop';
-import { startGame, type GameHandle } from './game';
+import { startGame, type GameHandle, type RewindRules } from './game';
 import { createGhostDebug, type GhostDebugHandle } from './ghostDebug';
 import { createSidePanel } from './panels';
 import { loadCurrentParams, saveCurrentParams } from './paramsStore';
 import { RunStore } from './runStore';
 import { createSplitSummary } from './splitSummary';
 import { createTimeline, type TimelineHandle } from './timeline';
+import { createTourGuide, isTourDismissed } from './tour';
 
 let activeGame: GameHandle | null = null;
 let activeTimeline: TimelineHandle | null = null;
@@ -101,9 +102,34 @@ export function mountApp(root: HTMLElement): void {
     activeGame?.setHeatmapEnabled(heatmapOn);
   });
 
-  stageFrame.append(canvas, heatmapToggle);
-  const splitSummary = createSplitSummary();
+  const rewindBadge = document.createElement('div');
+  rewindBadge.className = 'rewind-badge';
+  rewindBadge.dataset.role = 'rewind-badge';
+  rewindBadge.hidden = true;
+
+  stageFrame.append(canvas, rewindBadge, heatmapToggle);
+  const splitSummary = createSplitSummary({
+    onPlayFromHere: (frame, rules) => handlePlayFromHere(frame, rules),
+    onScrubFrame: (frame) => activeGame?.scrubSplit(frame),
+    onTogglePause: (paused) => activeGame?.setSplitPaused(paused),
+    onCloseSplit: () => {
+      activeGame?.stopSplitReplay();
+      splitSummary.hide();
+    },
+  });
   stageColumn.append(stageFrame, splitSummary.element);
+
+  function handlePlayFromHere(frame: number, rules: RewindRules): void {
+    const started = activeGame?.playFromHere(frame, rules) ?? false;
+    if (started) {
+      splitSummary.hide();
+    }
+  }
+
+  if (!isTourDismissed()) {
+    const tour = createTourGuide({ hasAccessCode: Boolean(getAccessCode()) });
+    stageFrame.append(tour.element);
+  }
 
   const timeline = createTimeline({
     onScrub: (frame) => activeGame?.scrubTo(frame),
@@ -121,10 +147,16 @@ export function mountApp(root: HTMLElement): void {
     onReplay: () => activeGame?.replayLast(),
     runs: runStore.list(),
     debugPanel: debugHost,
-    onSubmitRequest: (review, request) => fixLoop?.submit(review, request),
+    onSubmitRequest: (review, request) => {
+      activeGame?.setAfterParams(null);
+      sidePanel.setRewindAfterParams(null);
+      splitSummary.hide();
+      fixLoop?.submit(review, request);
+    },
     onAcceptPatch: () => fixLoop?.accept(),
     onRevertPatch: () => fixLoop?.revert(),
     onTryAgain: () => fixLoop?.tryAgain(),
+    onPlayFromHere: (frame, rules) => handlePlayFromHere(frame, rules),
   });
 
   const applyCurrentParams = (params: MechanicsParams): void => {
@@ -139,6 +171,8 @@ export function mountApp(root: HTMLElement): void {
     getCurrentParams: () => ({ ...currentParams }),
     applyCurrentParams,
     onSplit: (outcome) => {
+      activeGame?.setAfterParams(outcome.afterParams);
+      sidePanel.setRewindAfterParams(outcome.afterParams, outcome.patchName);
       activeGame?.startSplitReplay({
         run: outcome.run,
         beforeParams: outcome.beforeParams,
@@ -161,6 +195,9 @@ export function mountApp(root: HTMLElement): void {
 
   const loadPreset = (preset: PresetScenario): void => {
     applyCurrentParams(preset.run.params);
+    activeGame?.setAfterParams(null);
+    sidePanel.setRewindAfterParams(null);
+    splitSummary.hide();
     activeGame?.loadPresetRun(preset.run);
     sidePanel.setRequestText(preset.request);
   };
@@ -237,7 +274,26 @@ export function mountApp(root: HTMLElement): void {
       timeline.setReview(review);
       sidePanel.setDeathReview(review);
     },
-    onScrub: (frame) => timeline.setScrub(frame),
+    onScrub: (frame) => {
+      timeline.setScrub(frame);
+      sidePanel.setScrubFrame(frame);
+    },
+    onRewind: (info) => {
+      if (!info) {
+        rewindBadge.hidden = true;
+        rewindBadge.textContent = '';
+        rewindBadge.classList.remove('is-new', 'is-old');
+        return;
+      }
+      rewindBadge.hidden = false;
+      rewindBadge.textContent = `REWOUND to frame ${info.frame} · ${
+        info.rules === 'new' ? 'new rules' : 'old rules'
+      }`;
+      rewindBadge.classList.toggle('is-new', info.rules === 'new');
+      rewindBadge.classList.toggle('is-old', info.rules === 'old');
+    },
+    onSplitFrame: (frame, total) => splitSummary.setFrame(frame, total),
+    onSplitPaused: (paused) => splitSummary.setPaused(paused),
   });
 
   if (import.meta.hot) {

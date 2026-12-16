@@ -246,6 +246,71 @@ describe('recording and replay', () => {
   });
 });
 
+describe('rewind branch runs', () => {
+  it('restores the exact state at the branch frame and replays a branch identically', () => {
+    const parent = recordLateGapDeath(2, 'parent-run');
+    const died = parent.events.find(
+      (event): event is Extract<SimEvent, { type: 'died' }> => event.type === 'died',
+    );
+    expect(died).toBeDefined();
+    const branchFrame = Math.max(0, (died?.frame ?? 0) - 60);
+    const patched = withParams({ ...parent.params, coyoteFrames: 4 });
+    const branchStart = stateAtFrame(parent, patched, LEVEL, branchFrame);
+    expect(branchStart.status).toBe('running');
+
+    const recorder = createRunRecorder(LEVEL, patched, 'branch-run', {
+      initialState: branchStart,
+      parentRunId: parent.id,
+      branchFrame,
+    });
+    expect(recorder.state).toEqual(branchStart);
+
+    let guard = 0;
+    while (recorder.state.status === 'running' && guard < 3000) {
+      const input = INPUT.RIGHT | (recorder.state.grounded ? 0 : INPUT.JUMP);
+      recorder.step(input);
+      guard += 1;
+    }
+
+    const branch = recorder.toRun();
+    expect(branch).not.toBeNull();
+    expect(branch?.parentRunId).toBe(parent.id);
+    expect(branch?.branchFrame).toBe(branchFrame);
+    expect(branch?.branchState).toEqual(branchStart);
+    expect(branch?.params).toEqual(patched);
+    expect(branch?.events.every((event) => event.frame > branchFrame)).toBe(true);
+    expect((branch?.inputs.length ?? 0)).toBeGreaterThan(0);
+
+    // The branch starts from the restored frame, never from spawn.
+    expect(stateAtFrame(branch as Run, branch?.params, LEVEL, branchFrame)).toEqual(branchStart);
+    expect(stateAtFrame(branch as Run, branch?.params, LEVEL, branchFrame - 25)).toEqual(
+      branchStart,
+    );
+
+    // Frame-by-frame stateAtFrame matches stepping the branch inputs by hand.
+    let manual: SimState = branchStart;
+    for (let index = 0; index < 5; index += 1) {
+      manual = step(manual, branch!.inputs[index], branch!.params, LEVEL);
+    }
+    expect(stateAtFrame(branch as Run, branch?.params, LEVEL, branchFrame + 5)).toEqual(manual);
+
+    // Replaying the branch reproduces its exact states and event log 10 times.
+    const first = simulateRun(branch as Run, branch?.params, LEVEL);
+    expect(first.events).toEqual(branch?.events);
+    expect(first.finalState.status).toBe(branch?.result === 'goal' ? 'won' : 'dead');
+    const eventsJson = JSON.stringify(first.events);
+
+    for (let replay = 0; replay < 10; replay += 1) {
+      const again = simulateRun(branch as Run, branch?.params, LEVEL);
+      expect(again.finalState).toEqual(first.finalState);
+      expect(again.stateHash).toBe(first.stateHash);
+      expect(again.events).toEqual(first.events);
+      expect(JSON.stringify(again.events)).toBe(eventsJson);
+      expect(again.result).toBe(first.result);
+    }
+  });
+});
+
 describe('hashState', () => {
   it('hashes every state field and is stable across key insertion order', () => {
     const base = createInitialState(LEVEL);

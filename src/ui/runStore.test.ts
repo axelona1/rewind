@@ -183,6 +183,53 @@ describe('RunStore', () => {
     expect(loadTests(mixed)).toHaveLength(1);
   });
 
+  it('accepts and persists branch runs with parentRunId, branchFrame and branchState', () => {
+    const storage = new MemoryStorage();
+    const store = new RunStore(storage);
+    const branch: Run = {
+      ...makeRun('branch-1', 'died'),
+      parentRunId: 'parent-1',
+      branchFrame: 42,
+      branchState: {
+        frame: 42,
+        x: 120,
+        y: 324,
+        vx: 0.5,
+        vy: 0,
+        facing: 1,
+        grounded: true,
+        status: 'running',
+        prevInput: INPUT.RIGHT,
+        coyoteTimer: 0,
+        jumpBufferTimer: 0,
+        apexFramesUsed: 0,
+        jumpCutApplied: true,
+        dashFramesRemaining: 0,
+        dashAvailable: true,
+        dashDir: 1,
+      },
+    };
+
+    store.add(branch);
+    const reloaded = new RunStore(storage);
+    const saved = reloaded.latest();
+    expect(saved?.parentRunId).toBe('parent-1');
+    expect(saved?.branchFrame).toBe(42);
+    expect(saved?.branchState?.frame).toBe(42);
+    expect(saved?.branchState).toEqual(branch.branchState);
+
+    reloaded.saveTest(branch, 'try the branch');
+    expect(reloaded.getTest('branch-1')?.run.branchFrame).toBe(42);
+
+    // Invalid branch metadata is ignored on load.
+    const bad = new MemoryStorage();
+    bad.setItem(
+      RUNS_STORAGE_KEY,
+      JSON.stringify([{ ...branch, branchFrame: 'forty-two' }, { ...branch, id: 'bad-state', branchState: { frame: 1 } }]),
+    );
+    expect(loadRuns(bad)).toEqual([]);
+  });
+
   it('keeps saved tests in memory when storage throws', () => {
     const throwing: StorageLike = {
       getItem() {

@@ -1,4 +1,4 @@
-import { MECHANICS_PARAM_KEYS, type Run, type SimEvent } from '../engine';
+import { MECHANICS_PARAM_KEYS, type Run, type SimEvent, type SimState } from '../engine';
 
 export const RUNS_STORAGE_KEY = 'rewind.runs.v1';
 export const TESTS_STORAGE_KEY = 'rewind.tests.v1';
@@ -21,6 +21,47 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isSimEvent(value: unknown): value is SimEvent {
   return isRecord(value) && typeof value.type === 'string' && typeof value.frame === 'number';
+}
+
+function isSimState(value: unknown): value is SimState {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const numericKeys = [
+    'frame',
+    'x',
+    'y',
+    'vx',
+    'vy',
+    'prevInput',
+    'coyoteTimer',
+    'jumpBufferTimer',
+    'apexFramesUsed',
+    'dashFramesRemaining',
+  ];
+  for (const key of numericKeys) {
+    if (typeof value[key] !== 'number' || !Number.isFinite(value[key])) {
+      return false;
+    }
+  }
+  if (value.facing !== 1 && value.facing !== -1) {
+    return false;
+  }
+  if (value.dashDir !== 1 && value.dashDir !== -1) {
+    return false;
+  }
+  if (typeof value.grounded !== 'boolean') {
+    return false;
+  }
+  if (typeof value.jumpCutApplied !== 'boolean') {
+    return false;
+  }
+  if (typeof value.dashAvailable !== 'boolean') {
+    return false;
+  }
+  return (
+    value.status === 'running' || value.status === 'dead' || value.status === 'won'
+  );
 }
 
 export function isRun(value: unknown): value is Run {
@@ -58,6 +99,18 @@ export function isRun(value: unknown): value is Run {
   }
 
   if (value.deathSpotId !== undefined && typeof value.deathSpotId !== 'string') {
+    return false;
+  }
+  if (value.parentRunId !== undefined && typeof value.parentRunId !== 'string') {
+    return false;
+  }
+  if (
+    value.branchFrame !== undefined &&
+    (typeof value.branchFrame !== 'number' || !Number.isFinite(value.branchFrame))
+  ) {
+    return false;
+  }
+  if (value.branchState !== undefined && !isSimState(value.branchState)) {
     return false;
   }
 

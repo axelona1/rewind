@@ -31,12 +31,15 @@ export type { DeathCause, SimEvent } from './events';
 export { createInitialState, type GameStatus, type SimState } from './state';
 export { step, stepWithEvents, type StepResult } from './step';
 export {
+  cloneSimState,
   createRunRecorder,
   hashState,
   simulateRun,
+  spotAtState,
   stateAtFrame,
   type Run,
   type RunRecorder,
+  type RunRecorderOptions,
   type RunResult,
   type SimOutcome,
   type SimulateRunResult,

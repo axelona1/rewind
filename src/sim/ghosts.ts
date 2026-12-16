@@ -4,7 +4,9 @@ import {
   LEVEL,
   PLAYER_HEIGHT,
   PLAYER_WIDTH,
+  cloneSimState,
   createInitialState,
+  spotAtState,
   stepWithEvents,
   type MechanicsParams,
   type Run,
@@ -261,13 +263,13 @@ function replayRunGhost(
     earlyRelease ? earlyReleaseHoldFrames : null,
   );
 
-  let state = createInitialState(LEVEL);
+  let state = run.branchState ? cloneSimState(run.branchState) : createInitialState(LEVEL);
   const startY = state.y;
   let minY = startY;
   let landedFrame: number | null = null;
   let exitReached = false;
   let goalReached = false;
-  let lastSpotId: SpotId | null = null;
+  let lastSpotId: SpotId | null = run.branchState ? spotAtState(state, LEVEL) : null;
   let deathSpotId: SpotId | null = null;
   const trail: TrailPoint[] = [
     { x: state.x + PLAYER_WIDTH / 2, y: state.y + PLAYER_HEIGHT / 2 },
@@ -317,7 +319,7 @@ function replayRunGhost(
     index,
     offset,
     earlyRelease,
-    pressFrame: firstJumpPressFrame(shiftedInputs),
+    pressFrame: (run.branchFrame ?? 0) + firstJumpPressFrame(shiftedInputs),
     success,
     status: state.status,
     deathSpotId,

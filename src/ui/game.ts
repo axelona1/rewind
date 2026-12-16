@@ -7,6 +7,7 @@ import {
   MECHANICS_PARAM_KEYS,
   PLAYER_HEIGHT,
   PLAYER_WIDTH,
+  cloneSimState,
   createInitialState,
   createRunRecorder,
   stateAtFrame,
@@ -45,6 +46,14 @@ export interface SplitReplayRequest {
   afterVerdict: AfterVerdict;
 }
 
+export type RewindRules = 'old' | 'new';
+
+export interface RewindInfo {
+  frame: number;
+  rules: RewindRules;
+  parentRunId: string;
+}
+
 export interface GameHandle {
   restart(): void;
   replayLast(): void;
@@ -53,6 +62,10 @@ export interface GameHandle {
   setGhostTrails(metrics: GhostMetrics | null): void;
   setParams(params: MechanicsParams): void;
   setHeatmapEnabled(enabled: boolean): void;
+  setAfterParams(params: MechanicsParams | null): void;
+  playFromHere(frame: number, rules: RewindRules): boolean;
+  scrubSplit(frame: number): void;
+  setSplitPaused(paused: boolean): void;
   startSplitReplay(request: SplitReplayRequest): void;
   stopSplitReplay(): void;
   destroy(): void;
@@ -64,6 +77,9 @@ export interface GameOptions {
   onRunsChanged?: (runs: readonly Run[]) => void;
   onDeathReview?: (review: DeathReview | null) => void;
   onScrub?: (frame: number, deathFrame: number) => void;
+  onRewind?: (info: RewindInfo | null) => void;
+  onSplitFrame?: (frame: number, total: number) => void;
+  onSplitPaused?: (paused: boolean) => void;
 }
 
 type GameMode = 'play' | 'replay' | 'split';
@@ -89,6 +105,7 @@ interface ActiveSplit {
   openedAt: number;
   frame: number;
   holdFrames: number;
+  paused: boolean;
   beforeSuccess: boolean;
   afterSuccess: boolean;
 }
@@ -124,7 +141,8 @@ export function simulateSplitReplaySide(
   const spot = spotId ? LEVEL.spots.find((candidate) => candidate.id === spotId) : undefined;
   const exitX = spot ? spot.trigger.x + spot.trigger.width : null;
   const maxFrames = run.inputs.length + 240;
-  let state = createInitialState(LEVEL);
+  let state = run.branchState ? cloneSimState(run.branchState) : createInitialState(LEVEL);
+  const startFrame = state.frame;
   const states: SimState[] = [state];
   let stopFrame = -1;
   let crossedExit = false;
@@ -172,15 +190,16 @@ export function simulateSplitReplaySide(
   }
 
   const spotLabel = spotId ?? 'gap';
+  const absoluteStop = startFrame + stopFrame;
   let statusText: string;
   if (state.status === 'dead') {
-    statusText = `Died at ${spotLabel} · frame ${stopFrame}`;
+    statusText = `Died at ${spotLabel} · frame ${absoluteStop}`;
   } else if (state.status === 'won') {
-    statusText = `Reached goal · frame ${stopFrame}`;
+    statusText = `Reached goal · frame ${absoluteStop}`;
   } else if (success) {
-    statusText = `Cleared ${spotLabel} · frame ${stopFrame}`;
+    statusText = `Cleared ${spotLabel} · frame ${absoluteStop}`;
   } else {
-    statusText = `Running · frame ${stopFrame}`;
+    statusText = `Running · frame ${absoluteStop}`;
   }
 
   return { states, stopFrame, success, statusText };
@@ -267,8 +286,12 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
   let deathReview: DeathReview | null = null;
   let scrubFrame = 0;
   let trailPoints: TrailPoint[] = [];
+  let trailStartFrame = 0;
   let ghostTrails: GhostTrail[] = [];
   let split: ActiveSplit | null = null;
+  let lastSplitFrameNotified = -1;
+  let afterParams: MechanicsParams | null = null;
+  let rewindInfo: RewindInfo | null = null;
   let heatmapEnabled = false;
   let heatmapLoading = false;
   let currentHeatmap: DeathHeatmap | null = null;
@@ -438,8 +461,16 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
       canvas.dataset.afterGrounded = String(afterState.grounded);
       canvas.dataset.beforeSuccess = String(split.beforeSuccess);
       canvas.dataset.afterSuccess = String(split.afterSuccess);
+      canvas.dataset.rewind = 'false';
+      delete canvas.dataset.rewindFrame;
+      delete canvas.dataset.rewindRules;
+      if (split.frame !== lastSplitFrameNotified) {
+        lastSplitFrameNotified = split.frame;
+        options.onSplitFrame?.(split.frame, split.totalFrames);
+      }
       return;
     }
+    lastSplitFrameNotified = -1;
 
     canvas.parentElement?.classList.remove('is-split');
     delete canvas.dataset.splitFrame;
@@ -465,11 +496,15 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     let viewState: SimState = state;
 
     if (mode === 'replay' && replayRun) {
-      replayInfo = { frame: replayFrame, totalFrames: replayRun.inputs.length };
+      const replayStart = replayRun.branchFrame ?? 0;
+      replayInfo = {
+        frame: replayStart + replayFrame,
+        totalFrames: replayStart + replayRun.inputs.length,
+      };
     } else if (mode === 'play' && deathReview) {
       inspectInfo = { frame: scrubFrame, deathFrame: deathReview.deathFrame };
       viewState = stateAtFrame(deathReview.run, deathReview.run.params, LEVEL, scrubFrame);
-      trail = trailPoints.slice(0, scrubFrame + 1);
+      trail = trailPoints.slice(0, Math.max(0, scrubFrame - trailStartFrame + 1));
     }
 
     renderGame(ctx, viewState, LEVEL, {
@@ -506,6 +541,37 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     } else {
       delete canvas.dataset.heatmapCells;
     }
+    canvas.dataset.rewind = rewindInfo ? 'true' : 'false';
+    if (rewindInfo) {
+      canvas.dataset.rewindFrame = String(rewindInfo.frame);
+      canvas.dataset.rewindRules = rewindInfo.rules;
+    } else {
+      delete canvas.dataset.rewindFrame;
+      delete canvas.dataset.rewindRules;
+    }
+    const activeBranchFrame =
+      mode === 'replay' && replayRun
+        ? replayRun.branchFrame
+        : (deathReview?.run.branchFrame ?? recorder.branchFrame);
+    if (activeBranchFrame !== undefined) {
+      canvas.dataset.branchFrame = String(activeBranchFrame);
+    } else {
+      delete canvas.dataset.branchFrame;
+    }
+    const activeParentRunId =
+      mode === 'replay' && replayRun ? replayRun.parentRunId : recorder.parentRunId;
+    if (activeParentRunId !== undefined) {
+      canvas.dataset.parentRunId = activeParentRunId;
+    } else {
+      delete canvas.dataset.parentRunId;
+    }
+  }
+
+  function clearRewindInfo(): void {
+    if (rewindInfo) {
+      rewindInfo = null;
+      options.onRewind?.(null);
+    }
   }
 
   function startLiveRun(): void {
@@ -518,8 +584,10 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     deathReview = null;
     scrubFrame = 0;
     trailPoints = [];
+    trailStartFrame = 0;
     ghostTrails = [];
     runSaved = false;
+    clearRewindInfo();
     recorder = createRunRecorder(LEVEL, currentParams, createRunId());
     state = recorder.state;
     accumulator = 0;
@@ -537,9 +605,11 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     deathReview = null;
     scrubFrame = 0;
     trailPoints = [];
+    trailStartFrame = 0;
     ghostTrails = [];
-    state = createInitialState(LEVEL);
+    state = run.branchState ? cloneSimState(run.branchState) : createInitialState(LEVEL);
     accumulator = 0;
+    clearRewindInfo();
     options.onDeathReview?.(null);
     publish();
   }
@@ -553,8 +623,9 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     deathReview = review;
     scrubFrame = review.deathFrame;
     trailPoints = [];
+    trailStartFrame = run.branchFrame ?? run.branchState?.frame ?? 0;
 
-    for (let frame = 0; frame <= review.deathFrame; frame += 1) {
+    for (let frame = trailStartFrame; frame <= review.deathFrame; frame += 1) {
       const frameState = stateAtFrame(run, run.params, LEVEL, frame);
       trailPoints.push({
         x: frameState.x + PLAYER_WIDTH / 2,
@@ -609,7 +680,10 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     deathReview = null;
     scrubFrame = 0;
     trailPoints = [];
+    trailStartFrame = 0;
     ghostTrails = [];
+    afterParams = null;
+    clearRewindInfo();
     runSaved = true;
     state = createInitialState(LEVEL);
     accumulator = 0;
@@ -654,6 +728,99 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     }
   }
 
+  function setAfterParams(params: MechanicsParams | null): void {
+    afterParams = params ? { ...params } : null;
+  }
+
+  function playFromHere(frame: number, rules: RewindRules): boolean {
+    let parentRun: Run | null = null;
+    let params: MechanicsParams | null = null;
+    let requestedFrame = frame;
+
+    if (mode === 'split' && split) {
+      parentRun = split.request.run;
+      params = rules === 'new' ? split.request.afterParams : split.request.beforeParams;
+      requestedFrame = frame;
+    } else if (mode === 'play' && deathReview) {
+      parentRun = deathReview.run;
+      params = rules === 'new' ? afterParams : currentParams;
+      requestedFrame = frame;
+    }
+
+    if (!parentRun || !params || !Number.isFinite(requestedFrame)) {
+      return false;
+    }
+
+    const branchParams: MechanicsParams = { ...params };
+    const startFrameMin = parentRun.branchFrame ?? parentRun.branchState?.frame ?? 0;
+    const endFrame = startFrameMin + parentRun.inputs.length;
+    let branchFrame = Math.max(startFrameMin, Math.min(endFrame, Math.round(requestedFrame)));
+    let branchStart = stateAtFrame(parentRun, branchParams, LEVEL, branchFrame);
+    while (branchStart.status !== 'running' && branchFrame > startFrameMin) {
+      branchFrame -= 1;
+      branchStart = stateAtFrame(parentRun, branchParams, LEVEL, branchFrame);
+    }
+    if (branchStart.status !== 'running') {
+      return false;
+    }
+
+    const nextRecorder = createRunRecorder(LEVEL, branchParams, createRunId(), {
+      initialState: branchStart,
+      parentRunId: parentRun.id,
+      branchFrame,
+    });
+
+    mode = 'play';
+    split = null;
+    splitBeforeHeatmap = null;
+    splitAfterHeatmap = null;
+    replayRun = null;
+    replayFrame = 0;
+    deathReview = null;
+    scrubFrame = 0;
+    trailPoints = [];
+    trailStartFrame = branchFrame;
+    ghostTrails = [];
+    runSaved = false;
+    recorder = nextRecorder;
+    state = recorder.state;
+    held.clear();
+    accumulator = 0;
+    rewindInfo = { frame: branchFrame, rules, parentRunId: parentRun.id };
+    options.onDeathReview?.(null);
+    options.onRewind?.(rewindInfo);
+    if (heatmapEnabled) {
+      void refreshHeatmap();
+    } else {
+      publish();
+    }
+    return true;
+  }
+
+  function scrubSplit(frame: number): void {
+    if (mode !== 'split' || !split || !Number.isFinite(frame)) {
+      return;
+    }
+    split.paused = true;
+    split.holdFrames = 0;
+    split.frame = Math.max(0, Math.min(split.totalFrames, Math.round(frame)));
+    accumulator = 0;
+    options.onSplitPaused?.(true);
+    publish();
+  }
+
+  function setSplitPaused(paused: boolean): void {
+    if (mode !== 'split' || !split) {
+      return;
+    }
+    split.paused = paused;
+    if (!paused) {
+      split.holdFrames = 0;
+    }
+    options.onSplitPaused?.(paused);
+    publish();
+  }
+
   function setHeatmapEnabled(enabled: boolean): void {
     heatmapEnabled = enabled;
     if (!enabled) {
@@ -673,6 +840,8 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     const afterSim = simulateSplitReplaySide(request.run, request.afterParams, request.spotId);
     const totalFrames = Math.max(1, beforeSim.stopFrame, afterSim.stopFrame);
 
+    afterParams = { ...request.afterParams };
+    clearRewindInfo();
     split = {
       request,
       beforeStates: beforeSim.states,
@@ -700,6 +869,7 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
       openedAt: performance.now(),
       frame: 0,
       holdFrames: 0,
+      paused: false,
       beforeSuccess: beforeSim.success,
       afterSuccess: afterSim.success,
     };
@@ -707,8 +877,11 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     replayRun = null;
     splitBeforeHeatmap = null;
     splitAfterHeatmap = null;
+    trailStartFrame = 0;
+    lastSplitFrameNotified = -1;
     held.clear();
     accumulator = 0;
+    options.onSplitPaused?.(false);
     if (heatmapEnabled) {
       void refreshHeatmap();
     }
@@ -724,6 +897,7 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     splitAfterHeatmap = null;
     mode = 'play';
     accumulator = 0;
+    options.onSplitPaused?.(false);
     if (heatmapEnabled) {
       void refreshHeatmap();
     } else {
@@ -807,25 +981,29 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     }
 
     if (mode === 'split' && split) {
-      accumulator += delta;
-      let steps = 0;
-
-      while (accumulator >= STEP_MS && steps < MAX_STEPS_PER_FRAME) {
-        if (split.frame < split.totalFrames) {
-          split.frame += 1;
-        } else {
-          split.holdFrames += 1;
-          if (split.holdFrames >= 90) {
-            split.frame = 0;
-            split.holdFrames = 0;
-          }
-        }
-        accumulator -= STEP_MS;
-        steps += 1;
-      }
-
-      if (steps === MAX_STEPS_PER_FRAME) {
+      if (split.paused) {
         accumulator = 0;
+      } else {
+        accumulator += delta;
+        let steps = 0;
+
+        while (accumulator >= STEP_MS && steps < MAX_STEPS_PER_FRAME) {
+          if (split.frame < split.totalFrames) {
+            split.frame += 1;
+          } else {
+            split.holdFrames += 1;
+            if (split.holdFrames >= 90) {
+              split.frame = 0;
+              split.holdFrames = 0;
+            }
+          }
+          accumulator -= STEP_MS;
+          steps += 1;
+        }
+
+        if (steps === MAX_STEPS_PER_FRAME) {
+          accumulator = 0;
+        }
       }
     } else if (mode === 'replay' && replayRun) {
       const total = replayRun.inputs.length;
@@ -895,6 +1073,10 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
     setGhostTrails,
     setParams,
     setHeatmapEnabled,
+    setAfterParams,
+    playFromHere,
+    scrubSplit,
+    setSplitPaused,
     startSplitReplay,
     stopSplitReplay,
     destroy(): void {

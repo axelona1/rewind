@@ -2,7 +2,8 @@ import { MECHANICS_PARAMS, type Level, type MechanicsParams, type Run } from '..
 import { formatNumber } from '../sim/evaluate';
 import { ACCESS_MESSAGE, getAccessCode } from './accessCode';
 import { createButton } from './buttons';
-import type { DeathReview } from './deathReview';
+import { runEndFrame, type DeathReview } from './deathReview';
+import type { RewindRules } from './game';
 import {
   buildGodotSnippet,
   buildUnitySnippet,
@@ -12,6 +13,7 @@ import {
 import type { CandidateSummary, FixAppliedState, FixOutcome } from './fixTypes';
 import type { TuneSearchResult } from '../sim/tune';
 import { MAX_SAVED_RUNS, RunStore } from './runStore';
+import { createVoiceController, type VoiceLanguage } from './voice';
 
 export interface SidePanelOptions {
   onRestart: () => void;
@@ -24,6 +26,7 @@ export interface SidePanelOptions {
   onAcceptPatch?: () => void;
   onRevertPatch?: () => void;
   onTryAgain?: () => void;
+  onPlayFromHere?: (frame: number, rules: RewindRules) => void;
 }
 
 export interface RouterTraceEntry {
@@ -49,6 +52,8 @@ export interface SidePanelHandle {
   setRequestRunning(running: boolean): void;
   setRequestText(text: string): void;
   setAccessNotice(visible: boolean): void;
+  setScrubFrame(frame: number): void;
+  setRewindAfterParams(params: MechanicsParams | null, patchName?: string): void;
 }
 
 const CONTROLS: ReadonlyArray<{ keys: string; action: string; hint?: string }> = [
@@ -66,7 +71,7 @@ const QUICK_CHIPS = [
 ] as const;
 
 function describeRun(run: Run): string {
-  const frames = `${run.inputs.length} frames`;
+  const frames = `${runEndFrame(run)} frames`;
   if (run.result === 'died') {
     return `Latest: died at ${run.deathSpotId ?? 'unknown spot'} · ${frames}`;
   }
@@ -180,7 +185,11 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
   const savedLatest = document.createElement('p');
   savedLatest.className = 'panel__latest';
 
-  savedSection.append(savedTitle, savedSummary, savedLatest);
+  const saveLatestButton = createButton('Save latest as test', { variant: 'ghost' });
+  saveLatestButton.classList.add('save-latest-button');
+  saveLatestButton.dataset.action = 'save-latest-test';
+
+  savedSection.append(savedTitle, savedSummary, savedLatest, saveLatestButton);
   liveView.append(controlsSection, routeSection, savedSection);
 
   // --- Death Inspector view ----------------------------------------------
@@ -195,6 +204,50 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
   const causeStat = makeDeathStat('Cause', 'cause');
   const frameStat = makeDeathStat('Death frame', 'frame');
   summary.append(spotStat.root, causeStat.root, frameStat.root);
+
+  // Rewind & play: restore the exact state at the scrubbed frame.
+  const rewindSection = document.createElement('section');
+  rewindSection.className = 'rewind-panel';
+  rewindSection.dataset.role = 'rewind-panel';
+
+  const rewindTitle = document.createElement('h2');
+  rewindTitle.textContent = 'Rewind & play';
+
+  const rewindNote = document.createElement('p');
+  rewindNote.className = 'rewind-panel__note';
+  rewindNote.textContent =
+    'Restore the exact state at the scrubbed frame and take over from there. The attempt is saved as a branch run.';
+
+  const rewindRules = document.createElement('div');
+  rewindRules.className = 'rewind-rules';
+  rewindRules.setAttribute('role', 'group');
+  rewindRules.setAttribute('aria-label', 'Rules for the rewound attempt');
+
+  const oldRulesButton = document.createElement('button');
+  oldRulesButton.type = 'button';
+  oldRulesButton.className = 'rewind-rule';
+  oldRulesButton.dataset.rule = 'old';
+  oldRulesButton.textContent = 'Old rules';
+  oldRulesButton.title = 'Play forward with the current params';
+
+  const newRulesButton = document.createElement('button');
+  newRulesButton.type = 'button';
+  newRulesButton.className = 'rewind-rule';
+  newRulesButton.dataset.rule = 'new';
+  newRulesButton.textContent = 'New rules';
+  newRulesButton.title = 'Play forward with the AFTER patch params';
+
+  rewindRules.append(oldRulesButton, newRulesButton);
+
+  const rewindPlayButton = createButton('Play from here', { variant: 'primary' });
+  rewindPlayButton.dataset.action = 'play-from-here';
+
+  const rewindFrameNote = document.createElement('p');
+  rewindFrameNote.className = 'rewind-panel__frame';
+  rewindFrameNote.dataset.role = 'rewind-frame';
+  rewindFrameNote.textContent = 'Frame —';
+
+  rewindSection.append(rewindTitle, rewindNote, rewindRules, rewindPlayButton, rewindFrameNote);
 
   const form = document.createElement('form');
   form.className = 'request-form';
@@ -211,6 +264,36 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
   textarea.className = 'request-form__input';
   textarea.rows = 3;
   textarea.placeholder = 'Describe what felt wrong…';
+
+  const voiceControls = document.createElement('div');
+  voiceControls.className = 'voice-controls';
+  voiceControls.dataset.role = 'voice-controls';
+
+  const voiceButton = document.createElement('button');
+  voiceButton.type = 'button';
+  voiceButton.className = 'voice-button';
+  voiceButton.dataset.action = 'voice-input';
+  voiceButton.setAttribute('aria-pressed', 'false');
+  voiceButton.title = 'Start voice input (browser speech recognition)';
+  voiceButton.textContent = '🎤 Speak';
+
+  const voiceLanguage = document.createElement('select');
+  voiceLanguage.className = 'voice-language';
+  voiceLanguage.dataset.action = 'voice-language';
+  voiceLanguage.setAttribute('aria-label', 'Voice language');
+  const voiceLanguageEn = document.createElement('option');
+  voiceLanguageEn.value = 'en-US';
+  voiceLanguageEn.textContent = 'English';
+  const voiceLanguageEs = document.createElement('option');
+  voiceLanguageEs.value = 'es-ES';
+  voiceLanguageEs.textContent = 'Español';
+  voiceLanguage.append(voiceLanguageEn, voiceLanguageEs);
+
+  voiceControls.append(voiceButton, voiceLanguage);
+
+  const inputRow = document.createElement('div');
+  inputRow.className = 'request-form__row';
+  inputRow.append(textarea, voiceControls);
 
   const chipRow = document.createElement('div');
   chipRow.className = 'chip-row';
@@ -235,7 +318,7 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
   feedback.setAttribute('role', 'status');
   feedback.hidden = true;
 
-  form.append(requestLabel, textarea, chipRow, submitButton, feedback);
+  form.append(requestLabel, inputRow, chipRow, submitButton, feedback);
 
   const fixCounter = document.createElement('p');
   fixCounter.className = 'fix-counter';
@@ -272,7 +355,7 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
   testsList.className = 'saved-tests';
 
   testsSection.append(testsHead, testsList);
-  deathView.append(summary, form, fixProgress, fixResultHost, testsSection);
+  deathView.append(summary, rewindSection, form, fixProgress, fixResultHost, testsSection);
 
   // --- Router trace (always at the top of the Inspector) ------------------
   const routerSection = document.createElement('section');
@@ -348,6 +431,10 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
   let currentReview: DeathReview | null = null;
   let requestRunning = false;
   let fixAppliedNote: HTMLElement | null = null;
+  let scrubFrame = 0;
+  let selectedRule: RewindRules = 'old';
+  let rewindAfterParams: MechanicsParams | null = null;
+  let rewindAfterName: string | null = null;
 
   function hideFeedback(): void {
     feedback.hidden = true;
@@ -361,6 +448,92 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     feedback.className = `request-feedback request-feedback--${tone}`;
   }
 
+  const voice = createVoiceController({
+    onTranscript: (transcript) => {
+      textarea.value = transcript;
+      if (!feedback.hidden && feedback.classList.contains('request-feedback--error')) {
+        hideFeedback();
+      }
+    },
+    onError: (message) => {
+      showFeedback(message, 'error');
+    },
+    onListeningChange: (listening) => {
+      voiceButton.classList.toggle('is-listening', listening);
+      voiceButton.setAttribute('aria-pressed', String(listening));
+      voiceButton.textContent = listening ? '■ Stop' : '🎤 Speak';
+      voiceButton.title = listening
+        ? 'Stop voice input'
+        : 'Start voice input (browser speech recognition)';
+    },
+  });
+
+  if (!voice.supported) {
+    voiceControls.hidden = true;
+  }
+
+  voiceButton.addEventListener('click', () => {
+    if (!voice.supported) {
+      return;
+    }
+    if (!voice.isListening()) {
+      voice.start();
+    } else {
+      voice.stop();
+    }
+  });
+
+  voiceLanguage.addEventListener('change', () => {
+    voice.setLang(voiceLanguage.value as VoiceLanguage);
+  });
+
+  function updateRewindControls(): void {
+    const hasAfter = rewindAfterParams !== null;
+    if (!hasAfter) {
+      selectedRule = 'old';
+    }
+    oldRulesButton.classList.toggle('is-active', selectedRule === 'old');
+    oldRulesButton.setAttribute('aria-pressed', String(selectedRule === 'old'));
+    newRulesButton.classList.toggle('is-active', selectedRule === 'new');
+    newRulesButton.setAttribute('aria-pressed', String(selectedRule === 'new'));
+    oldRulesButton.disabled = requestRunning;
+    newRulesButton.disabled = !hasAfter || requestRunning;
+    newRulesButton.title = hasAfter
+      ? `Play forward with the AFTER patch params${rewindAfterName ? ` (${rewindAfterName})` : ''}`
+      : 'New rules appear after the fix loop produces an AFTER patch';
+    rewindPlayButton.disabled = !currentReview || requestRunning;
+    const rulesText = selectedRule === 'new' ? 'new rules' : 'old rules';
+    rewindFrameNote.textContent = hasAfter
+      ? `Starts at frame ${scrubFrame} with ${rulesText} and hands control back to you.`
+      : `Starts at frame ${scrubFrame} with ${rulesText} and hands control back to you. Run the fix loop to unlock new rules.`;
+  }
+
+  oldRulesButton.addEventListener('click', () => {
+    if (oldRulesButton.disabled) {
+      return;
+    }
+    selectedRule = 'old';
+    updateRewindControls();
+  });
+
+  newRulesButton.addEventListener('click', () => {
+    if (newRulesButton.disabled) {
+      return;
+    }
+    selectedRule = 'new';
+    updateRewindControls();
+  });
+
+  rewindPlayButton.addEventListener('click', () => {
+    if (!currentReview || requestRunning) {
+      return;
+    }
+    if (selectedRule === 'new' && !rewindAfterParams) {
+      return;
+    }
+    options.onPlayFromHere?.(scrubFrame, selectedRule);
+  });
+
   function updateSaveButton(): void {
     if (!currentReview) {
       saveButton.disabled = true;
@@ -370,6 +543,18 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     const saved = store.isTestSaved(currentReview.run.id);
     saveButton.disabled = saved || requestRunning;
     saveButton.textContent = saved ? 'Saved as test' : 'Save as test';
+  }
+
+  function updateSaveLatestButton(): void {
+    const latest = store.latest();
+    if (!latest) {
+      saveLatestButton.disabled = true;
+      saveLatestButton.textContent = 'Save latest as test';
+      return;
+    }
+    const saved = store.isTestSaved(latest.id);
+    saveLatestButton.disabled = saved;
+    saveLatestButton.textContent = saved ? 'Latest saved as test' : 'Save latest as test';
   }
 
   let counterPulseTimer: number | null = null;
@@ -439,6 +624,23 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
   function setRequestText(text: string): void {
     textarea.value = text;
     hideFeedback();
+  }
+
+  function setScrubFrame(frame: number): void {
+    if (!Number.isFinite(frame)) {
+      return;
+    }
+    scrubFrame = Math.max(0, Math.round(frame));
+    updateRewindControls();
+  }
+
+  function setRewindAfterParams(params: MechanicsParams | null, patchName?: string): void {
+    rewindAfterParams = params ? { ...params } : null;
+    rewindAfterName = params ? (patchName ?? null) : null;
+    if (!params) {
+      selectedRule = 'old';
+    }
+    updateRewindControls();
   }
 
   function setAccessNotice(visible: boolean): void {
@@ -883,10 +1085,13 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     submitButton.disabled = running;
     submitButton.textContent = running ? 'Running fix loop…' : 'Submit request';
     textarea.disabled = running;
+    voiceButton.disabled = running;
+    voiceLanguage.disabled = running;
     for (const chip of chipRow.querySelectorAll<HTMLButtonElement>('.chip')) {
       chip.disabled = running;
     }
     updateSaveButton();
+    updateRewindControls();
   }
 
   function renderSavedTests(): void {
@@ -915,10 +1120,11 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
 
       const detail = document.createElement('span');
       detail.className = 'saved-test__detail';
+      const branchNote = test.run.parentRunId ? ' · branch' : '';
       detail.textContent =
         test.run.result === 'died'
-          ? `${test.run.deathSpotId ?? 'unknown spot'} · frame ${test.run.inputs.length}`
-          : `goal · frame ${test.run.inputs.length}`;
+          ? `${test.run.deathSpotId ?? 'unknown spot'} · frame ${runEndFrame(test.run)}${branchNote}`
+          : `goal · frame ${runEndFrame(test.run)}${branchNote}`;
 
       meta.append(name, detail);
       item.append(meta);
@@ -939,16 +1145,21 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
       savedSummary.textContent = 'No completed runs yet.';
       savedLatest.textContent = 'Finish a run to save it here.';
       replayButton.disabled = true;
+      updateSaveLatestButton();
       return;
     }
 
     savedSummary.textContent = `${runs.length} of ${MAX_SAVED_RUNS} kept · P replays the latest`;
     savedLatest.textContent = describeRun(runs[0]);
     replayButton.disabled = false;
+    updateSaveLatestButton();
   }
 
   function setDeathReview(review: DeathReview | null): void {
     currentReview = review;
+    voice.destroy();
+    scrubFrame = review ? review.deathFrame : 0;
+    selectedRule = 'old';
 
     if (!review) {
       liveView.hidden = false;
@@ -959,6 +1170,8 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
       setFixProgress(null);
       clearFixResult();
       hideFeedback();
+      updateRewindControls();
+      updateSaveLatestButton();
       return;
     }
 
@@ -979,6 +1192,7 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     hideFeedback();
     renderSavedTests();
     updateSaveButton();
+    updateRewindControls();
     body.scrollTop = 0;
   }
 
@@ -1004,7 +1218,19 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     store.saveTest(currentReview.run, requestText || undefined);
     renderSavedTests();
     updateSaveButton();
+    updateSaveLatestButton();
     showFeedback('Saved as regression test.', 'success');
+  });
+
+  saveLatestButton.addEventListener('click', () => {
+    const latest = store.latest();
+    if (!latest) {
+      return;
+    }
+    store.saveTest(latest);
+    renderSavedTests();
+    updateSaveButton();
+    updateSaveLatestButton();
   });
 
   form.addEventListener('submit', (event) => {
@@ -1015,7 +1241,7 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
 
     const requestText = textarea.value.trim();
     if (!requestText) {
-      showFeedback('Write what should change first.', 'error');
+      showFeedback('Describe what should change first.', 'error');
       textarea.focus();
       return;
     }
@@ -1029,11 +1255,12 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     store.saveTest(currentReview.run, requestText);
     renderSavedTests();
     updateSaveButton();
+    updateSaveLatestButton();
     hideFeedback();
     if (options.onSubmitRequest) {
       options.onSubmitRequest(currentReview, requestText);
     } else {
-      showFeedback('Fix loop is not connected.', 'error');
+      showFeedback('The fix loop is not connected. Reload the page and try again.', 'error');
     }
   });
 
@@ -1126,6 +1353,7 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
   }
 
   setRuns(options.runs ?? []);
+  updateSaveLatestButton();
   setDeathReview(null);
 
   return {
@@ -1143,5 +1371,7 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     setRequestRunning,
     setRequestText,
     setAccessNotice,
+    setScrubFrame,
+    setRewindAfterParams,
   };
 }
