@@ -1,10 +1,21 @@
+import {
+  PLAYER_HEIGHT,
+  PLAYER_WIDTH,
+  TILE_SIZE,
+  getSpotForRect,
+  tileAt,
+  type Level,
+  type SimState,
+  type SpotId,
+} from '../engine';
 import { STAGE_HEIGHT, STAGE_WIDTH } from './stage';
 
-const GRID_SIZE = 60;
+const FONT_UI = '"Segoe UI", system-ui, sans-serif';
+const FONT_MONO = 'Consolas, "Cascadia Mono", "Courier New", monospace';
 
 /**
- * Sizes the stage canvas to 960x540 and paints the placeholder frame.
- * Game drawing will be added here once the engine exists.
+ * Sizes the stage canvas to 960x540 and returns its 2D context.
+ * The renderer is stateless: every frame is drawn from the SimState alone.
  */
 export function setupStageCanvas(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
   canvas.width = STAGE_WIDTH;
@@ -15,67 +26,329 @@ export function setupStageCanvas(canvas: HTMLCanvasElement): CanvasRenderingCont
     throw new Error('Canvas 2D context is unavailable');
   }
 
-  drawStagePlaceholder(ctx);
   return ctx;
 }
 
-function drawStagePlaceholder(ctx: CanvasRenderingContext2D): void {
+export function renderGame(ctx: CanvasRenderingContext2D, state: SimState, level: Level): void {
+  const activeSpot = getSpotForRect(level, {
+    x: state.x,
+    y: state.y,
+    width: PLAYER_WIDTH,
+    height: PLAYER_HEIGHT,
+  });
+
+  drawBackground(ctx);
+  drawSpotLabels(ctx, level, activeSpot?.id);
+  drawTiles(ctx, level);
+  drawGoal(ctx, level, state.status === 'won');
+  if (state.status !== 'dead') {
+    drawPlayer(ctx, state);
+  }
+  drawDebugOverlay(ctx, state);
+  drawControlsHint(ctx);
+
+  if (state.status !== 'running') {
+    drawBanner(ctx, state.status);
+  }
+}
+
+function drawBackground(ctx: CanvasRenderingContext2D): void {
   const background = ctx.createLinearGradient(0, 0, 0, STAGE_HEIGHT);
-  background.addColorStop(0, '#0b1524');
-  background.addColorStop(1, '#070b12');
+  background.addColorStop(0, '#081421');
+  background.addColorStop(0.62, '#060c15');
+  background.addColorStop(1, '#04070c');
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, STAGE_WIDTH, STAGE_HEIGHT);
 
+  const haze = ctx.createRadialGradient(480, 430, 20, 480, 430, 520);
+  haze.addColorStop(0, 'rgba(34, 211, 238, 0.07)');
+  haze.addColorStop(0.6, 'rgba(34, 211, 238, 0.02)');
+  haze.addColorStop(1, 'rgba(34, 211, 238, 0)');
+  ctx.fillStyle = haze;
+  ctx.fillRect(0, 0, STAGE_WIDTH, STAGE_HEIGHT);
+
   ctx.save();
-  ctx.strokeStyle = 'rgba(94, 234, 212, 0.06)';
+  ctx.strokeStyle = 'rgba(148, 197, 214, 0.035)';
   ctx.lineWidth = 1;
-  for (let x = 0; x <= STAGE_WIDTH; x += GRID_SIZE) {
+  for (let x = 0; x <= STAGE_WIDTH; x += 60) {
     ctx.beginPath();
     ctx.moveTo(x + 0.5, 0);
     ctx.lineTo(x + 0.5, STAGE_HEIGHT);
     ctx.stroke();
   }
-  for (let y = 0; y <= STAGE_HEIGHT; y += GRID_SIZE) {
+  for (let y = 0; y <= STAGE_HEIGHT; y += 60) {
     ctx.beginPath();
     ctx.moveTo(0, y + 0.5);
     ctx.lineTo(STAGE_WIDTH, y + 0.5);
     ctx.stroke();
   }
   ctx.restore();
+}
 
-  const glow = ctx.createRadialGradient(
-    STAGE_WIDTH / 2,
-    STAGE_HEIGHT / 2 - 20,
-    0,
-    STAGE_WIDTH / 2,
-    STAGE_HEIGHT / 2 - 20,
-    260,
-  );
-  glow.addColorStop(0, 'rgba(34, 211, 238, 0.14)');
+function drawSpotLabels(
+  ctx: CanvasRenderingContext2D,
+  level: Level,
+  activeSpotId: SpotId | undefined,
+): void {
+  ctx.save();
+  ctx.font = `700 10px ${FONT_UI}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  for (const spot of level.spots) {
+    const active = spot.id === activeSpotId;
+    const aboveOverhang = spot.id === 'low-ceiling' || spot.id === 'dash-gap';
+    const centerX = spot.trigger.x + spot.trigger.width / 2;
+    const labelY = aboveOverhang ? 226 : 348;
+
+    ctx.fillStyle = active ? '#22d3ee' : 'rgba(138, 160, 173, 0.62)';
+    ctx.fillText(spot.label.toUpperCase(), centerX, labelY);
+
+    ctx.fillStyle = active ? 'rgba(34, 211, 238, 0.85)' : 'rgba(138, 160, 173, 0.28)';
+    ctx.fillRect(centerX - 10, labelY + 9, 20, 1);
+  }
+  ctx.restore();
+}
+
+function drawTiles(ctx: CanvasRenderingContext2D, level: Level): void {
+  ctx.save();
+
+  for (let row = 0; row < level.rows; row += 1) {
+    for (let col = 0; col < level.columns; col += 1) {
+      if (!tileAt(level, col, row)) {
+        continue;
+      }
+
+      const x = col * TILE_SIZE;
+      const y = row * TILE_SIZE;
+      const isOverhang = row < 13;
+      const exposedAbove = !tileAt(level, col, row - 1);
+      const exposedBelow = !tileAt(level, col, row + 1);
+
+      ctx.fillStyle = isOverhang ? '#0f1d2c' : '#132536';
+      ctx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
+
+      ctx.strokeStyle = 'rgba(148, 197, 214, 0.055)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 0.5, y + 0.5, TILE_SIZE - 1, TILE_SIZE - 1);
+
+      if (exposedAbove) {
+        ctx.fillStyle = isOverhang ? 'rgba(94, 234, 212, 0.18)' : '#2c7484';
+        ctx.fillRect(x, y, TILE_SIZE, 3);
+        if (!isOverhang) {
+          ctx.fillStyle = 'rgba(94, 234, 212, 0.1)';
+          ctx.fillRect(x, y + 3, TILE_SIZE, 2);
+        }
+      }
+
+      if (exposedBelow) {
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.3)';
+        ctx.fillRect(x, y + TILE_SIZE - 2, TILE_SIZE, 2);
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawGoal(ctx: CanvasRenderingContext2D, level: Level, reached: boolean): void {
+  const { x, y, width, height } = level.goal;
+  const centerX = x + width / 2;
+  const centerY = y + height / 2;
+
+  ctx.save();
+
+  const glow = ctx.createRadialGradient(centerX, centerY, 2, centerX, centerY, 64);
+  glow.addColorStop(0, reached ? 'rgba(94, 242, 176, 0.5)' : 'rgba(94, 242, 176, 0.32)');
+  glow.addColorStop(0.5, 'rgba(34, 211, 238, 0.12)');
   glow.addColorStop(1, 'rgba(34, 211, 238, 0)');
   ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, STAGE_WIDTH, STAGE_HEIGHT);
+  ctx.fillRect(centerX - 68, centerY - 68, 136, 136);
 
-  ctx.strokeStyle = 'rgba(148, 197, 214, 0.18)';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(1, 1, STAGE_WIDTH - 2, STAGE_HEIGHT - 2);
+  const body = ctx.createLinearGradient(0, y, 0, y + height);
+  body.addColorStop(0, '#9ffbd2');
+  body.addColorStop(1, '#22d3ee');
+  ctx.fillStyle = body;
+  ctx.beginPath();
+  ctx.roundRect(x - 3, y, width + 6, height, 10);
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(235, 255, 248, 0.9)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(x - 3, y, width + 6, height, 10);
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(5, 13, 20, 0.78)';
+  ctx.beginPath();
+  ctx.roundRect(x + 3, y + 7, width - 6, height - 14, 6);
+  ctx.fill();
+
+  ctx.fillStyle = reached ? '#5ef2b0' : 'rgba(159, 251, 210, 0.9)';
+  ctx.beginPath();
+  ctx.moveTo(centerX, centerY - 11);
+  ctx.lineTo(centerX + 6, centerY);
+  ctx.lineTo(centerX, centerY + 11);
+  ctx.lineTo(centerX - 6, centerY);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#5ef2b0';
+  ctx.font = `700 10px ${FONT_UI}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('GOAL', centerX, y - 14);
+
+  ctx.restore();
+}
+
+function drawPlayer(ctx: CanvasRenderingContext2D, state: SimState): void {
+  const { x, y } = state;
+  const centerX = x + PLAYER_WIDTH / 2;
+  const centerY = y + PLAYER_HEIGHT / 2;
+  const dashing = state.dashFramesRemaining > 0;
+  const pulse = 0.88 + 0.12 * Math.sin(state.frame * 0.16);
+
+  ctx.save();
+
+  if (dashing) {
+    for (let i = 3; i >= 1; i -= 1) {
+      ctx.fillStyle = `rgba(34, 211, 238, ${0.2 - i * 0.05})`;
+      ctx.beginPath();
+      ctx.roundRect(x - state.dashDir * i * 9, y, PLAYER_WIDTH, PLAYER_HEIGHT, 9);
+      ctx.fill();
+    }
+  }
+
+  const glowRadius = dashing ? 58 : 48;
+  const glow = ctx.createRadialGradient(centerX, centerY, 2, centerX, centerY, glowRadius);
+  glow.addColorStop(0, `rgba(34, 211, 238, ${(dashing ? 0.55 : 0.42) * pulse})`);
+  glow.addColorStop(0.45, `rgba(34, 211, 238, ${(dashing ? 0.24 : 0.16) * pulse})`);
+  glow.addColorStop(1, 'rgba(34, 211, 238, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(centerX - glowRadius, centerY - glowRadius, glowRadius * 2, glowRadius * 2);
+
+  const body = ctx.createLinearGradient(0, y, 0, y + PLAYER_HEIGHT);
+  body.addColorStop(0, '#f8fdff');
+  body.addColorStop(1, '#6fe3f2');
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(34, 211, 238, 0.85)';
+  ctx.shadowBlur = 16;
+  ctx.fillStyle = body;
+  ctx.beginPath();
+  ctx.roundRect(x, y, PLAYER_WIDTH, PLAYER_HEIGHT, 9);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(x, y, PLAYER_WIDTH, PLAYER_HEIGHT, 9);
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+  ctx.beginPath();
+  ctx.roundRect(x + 3.5, y + 3, PLAYER_WIDTH - 7, 7, 3.5);
+  ctx.fill();
+
+  const eyeOffset = state.facing * 2;
+  ctx.fillStyle = 'rgba(6, 20, 30, 0.78)';
+  for (const eyeX of [centerX - 4 + eyeOffset, centerX + 4 + eyeOffset]) {
+    ctx.beginPath();
+    ctx.arc(eyeX, y + 14, 1.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawDebugOverlay(ctx: CanvasRenderingContext2D, state: SimState): void {
+  const mode =
+    state.status === 'dead'
+      ? 'DEAD'
+      : state.status === 'won'
+        ? 'WON'
+        : state.dashFramesRemaining > 0
+          ? 'DASH'
+          : state.grounded
+            ? 'GROUND'
+            : 'AIR';
+
+  const lines = [
+    `FRAME ${state.frame}`,
+    `POS   ${state.x.toFixed(1)}, ${state.y.toFixed(1)}`,
+    `VEL   ${state.vx.toFixed(2)}, ${state.vy.toFixed(2)}`,
+    `MODE  ${mode}`,
+  ];
+
+  const panelX = 12;
+  const panelY = 12;
+  const panelWidth = 198;
+  const panelHeight = 88;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(4, 9, 15, 0.76)';
+  ctx.strokeStyle = 'rgba(34, 211, 238, 0.28)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(panelX, panelY, panelWidth, panelHeight, 9);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = `600 12px ${FONT_MONO}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+
+  lines.forEach((line, index) => {
+    ctx.fillStyle = index === 3 ? '#22d3ee' : '#d7eef5';
+    ctx.fillText(line, panelX + 12, panelY + 18 + index * 17);
+  });
+
+  ctx.restore();
+}
+
+function drawControlsHint(ctx: CanvasRenderingContext2D): void {
+  ctx.save();
+  ctx.font = `600 11px ${FONT_UI}`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(214, 232, 240, 0.58)';
+  ctx.fillText('← → move   ·   Z jump   ·   X dash   ·   R restart', STAGE_WIDTH - 14, 24);
+  ctx.restore();
+}
+
+function drawBanner(ctx: CanvasRenderingContext2D, status: 'dead' | 'won'): void {
+  const won = status === 'won';
+  const accent = won ? '#5ef2b0' : '#ff7a6b';
+  const title = won ? 'GOAL REACHED' : 'FELL INTO THE VOID';
+  const subtitle = won ? 'Press R to run it again' : 'Press R to restart from the start';
+
+  const width = 380;
+  const height = 108;
+  const x = (STAGE_WIDTH - width) / 2;
+  const y = 216;
+  const centerX = STAGE_WIDTH / 2;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(5, 9, 14, 0.88)';
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, height, 14);
+  ctx.fill();
+  ctx.stroke();
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  ctx.fillStyle = '#e6f6ff';
-  ctx.font = '800 64px "Segoe UI", system-ui, sans-serif';
-  ctx.fillText('REWIND', STAGE_WIDTH / 2, STAGE_HEIGHT / 2 - 26);
+  ctx.fillStyle = accent;
+  ctx.font = `800 22px ${FONT_UI}`;
+  ctx.fillText(title, centerX, y + 40);
 
-  ctx.fillStyle = '#22d3ee';
-  ctx.font = '700 15px "Segoe UI", system-ui, sans-serif';
-  ctx.fillText('PLAY IT. BREAK IT. FIX IT. PROVE IT.', STAGE_WIDTH / 2, STAGE_HEIGHT / 2 + 24);
+  ctx.fillStyle = 'rgba(214, 232, 240, 0.72)';
+  ctx.font = `500 13px ${FONT_UI}`;
+  ctx.fillText(subtitle, centerX, y + 74);
 
-  ctx.fillStyle = 'rgba(214, 232, 240, 0.55)';
-  ctx.font = '500 14px "Segoe UI", system-ui, sans-serif';
-  ctx.fillText(
-    'Canvas 2D ready · 960 × 540 · engine not wired yet',
-    STAGE_WIDTH / 2,
-    STAGE_HEIGHT / 2 + 60,
-  );
+  ctx.restore();
 }

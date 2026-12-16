@@ -1,9 +1,14 @@
-import { setupStageCanvas } from '../render/canvas';
+import { LEVEL } from '../engine';
 import { STAGE_HEIGHT, STAGE_WIDTH } from '../render/stage';
+import { startGame, type GameHandle } from './game';
 import { createSidePanel } from './panels';
 import { createTimeline } from './timeline';
 
+let activeGame: GameHandle | null = null;
+
 export function mountApp(root: HTMLElement): void {
+  activeGame?.destroy();
+  activeGame = null;
   root.replaceChildren();
 
   const shell = document.createElement('div');
@@ -27,7 +32,7 @@ export function mountApp(root: HTMLElement): void {
 
   const status = document.createElement('span');
   status.className = 'pill';
-  status.textContent = 'Scaffold · engine next';
+  status.textContent = 'P1 · Playable';
 
   topbar.append(brand, status);
 
@@ -51,10 +56,21 @@ export function mountApp(root: HTMLElement): void {
   stageFrame.append(canvas);
   stageColumn.append(stageFrame);
 
-  workspace.append(stageColumn, createSidePanel());
+  const sidePanel = createSidePanel(LEVEL, {
+    onRestart: () => activeGame?.restart(),
+  });
+
+  workspace.append(stageColumn, sidePanel);
 
   shell.append(topbar, workspace, createTimeline());
   root.append(shell);
 
-  setupStageCanvas(canvas);
+  activeGame = startGame(canvas);
+
+  if (import.meta.hot) {
+    import.meta.hot.dispose(() => {
+      activeGame?.destroy();
+      activeGame = null;
+    });
+  }
 }

@@ -4,7 +4,7 @@
 
 REWIND is a web tool for tuning platformer game feel. Describe how a jump should feel, and a fast AI loop adjusts the mechanics, replays your exact inputs and proves the fix with hundreds of simulated players.
 
-This repository is at **P0: project scaffold**. The game engine, recording, ghost simulations and Nexus endpoints are not implemented yet. See [`SPEC.md`](./SPEC.md) for the full product spec (in Spanish).
+The project is currently at **P1: playable deterministic engine**. Recording, ghost simulations and the Nexus fix loop are not implemented yet. See [`SPEC.md`](./SPEC.md) for the full product spec (in Spanish).
 
 ## Requirements
 
@@ -15,30 +15,48 @@ This repository is at **P0: project scaffold**. The game engine, recording, ghos
 
 ```bash
 npm install      # install dependencies
-npm run dev      # start Vite dev server and open the 960x540 stage canvas
+npm run dev      # start Vite and open the playable 960x540 stage
 npm run build    # type-check and build the production bundle into dist/
 npm test         # run the Vitest suite once
 npm run preview  # preview the production build locally
 ```
 
+## Play
+
+| Key | Action |
+| --- | --- |
+| `←` `→` | Run |
+| `Z` | Jump (hold for full height, release early to cut it) |
+| `X` | Dash (once per airtime, refreshed on landing) |
+| `R` | Restart from the start |
+
+Cross the late gap, long gap, low-ceiling corridor and dash gap to reach the goal. Falling into a pit freezes the run; press `R` to try again.
+
 ## Layout
 
 ```text
 src/
-  engine/   deterministic simulation (no DOM access)
-  render/   Canvas 2D drawing
-  ui/       panels, timeline, buttons
-  sim/      Web Worker for headless ghost runs
+  engine/   deterministic 60 Hz simulation (no DOM, no Date.now, no Math.random)
+  render/   stateless Canvas 2D drawing and debug overlay
+  ui/       DOM shell, panels, timeline, keyboard input and fixed-step loop
+  sim/      Web Worker placeholder for headless ghost runs
 server/     small Node endpoints
 api/        Vercel Functions entrypoints (re-export from server/)
 ```
 
-`server/health.ts` is the first endpoint. It is exposed as a Vercel Function at `/api/health` via `api/health.ts`.
+### Engine notes
+
+- `step(state, input, params)` advances exactly one 1/60 s frame and returns a new state. Input is a bitmask: left, right, jump, dash.
+- All 13 tunables live in `MECHANICS_PARAMS` with defaults, min/max ranges and units; `coyoteFrames` and `jumpBufferFrames` default to `0`.
+- The level is a 32×18 tile grid (30 px tiles) with a start, a goal and four trigger zones: `late-gap`, `long-gap`, `low-ceiling`, `dash-gap`.
+- `late-gap`: with defaults, pressing jump 1–3 frames after walking off the ledge fails; `coyoteFrames: 4` makes those late jumps succeed.
+- `dash-gap`: a 210 px pit under a 1-tile ceiling. A full default dash covers 132 px; the gap needs almost all of it. Cutting the dash to 122 px or raising `gravityDown` to `0.92` makes it uncrossable even with frame-perfect jump variants.
+- The render loop uses `requestAnimationFrame` only to paint; the simulation advances in whole fixed steps from an accumulator.
 
 ## Status
 
 - [x] P0 · Project scaffold and 960x540 canvas shell
-- [ ] P1 · Deterministic engine
+- [x] P1 · Deterministic engine, level and playable Canvas 2D rendering
 - [ ] P2 · Recording, replay and determinism test
 - [ ] P3 · Death and timeline
 - [ ] P4 · Ghosts and metrics
