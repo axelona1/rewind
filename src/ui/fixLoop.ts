@@ -3,19 +3,26 @@ import {
   applyPatchParams,
   averagePersonaSuccess,
   evaluateContracts,
-  evaluateRegressions,
   metricsKey,
   paramSchemaForNexus,
+  patchChangeSize,
   selectBestEvaluation,
   type FixPatch,
   type FixProposal,
   type PatchEvaluation,
 } from '../sim/evaluate';
-import { runGhostBatch } from '../sim/ghostPool';
+import { runGhostBatch, runRunGhostBatch } from '../sim/ghostPool';
 import { PERSONA_IDS, type PersonaId } from '../sim/personas';
-import type { GhostMetrics } from '../sim/types';
+import {
+  summarizeRegression,
+  type RegressionCheck,
+  type RegressionTestSpec,
+} from '../sim/regression';
+import type { GhostMetrics, RunGhostMetrics } from '../sim/types';
+import { buildAfterVerdict, type AfterVerdict } from './afterVerdict';
 import type { DeathReview } from './deathReview';
-import type { FixOutcome } from './fixTypes';
+import type { CandidateSummary, FixOutcome } from './fixTypes';
+import { simulateSplitReplaySide } from './game';
 import type { SidePanelHandle } from './panels';
 import type { RunStore, SavedTest } from './runStore';
 import { measureLedgeJump, type LedgeJumpBracket } from './timeline';
@@ -74,15 +81,18 @@ function findDeathSpot(run: Run): SpotId | null {
   return null;
 }
 
-function extractRegressionSpots(tests: readonly SavedTest[]): SpotId[] {
-  const spots = new Set<SpotId>();
-  for (const test of tests) {
-    const spot = findDeathSpot(test.run);
-    if (spot) {
-      spots.add(spot);
-    }
-  }
-  return [...spots];
+/** Saved Runs as regression test specs, labelled like the Saved tests list. */
+function buildRegressionTests(tests: readonly SavedTest[]): RegressionTestSpec[] {
+  return tests.map((test, index) => {
+    const spotId = findDeathSpot(test.run);
+    const suffix = spotId ? ` · ${spotId}` : ' · goal run';
+    return {
+      id: test.run.id,
+      label: `Test ${tests.length - index}${suffix}`,
+      spotId,
+      run: test.run,
+    };
+  });
 }
 
 function formatEvent(event: SimEvent): string {
@@ -221,11 +231,16 @@ function toRefineResult(evaluation: PatchEvaluation, patchIndex: number): unknow
     failedContracts: evaluation.contracts
       .filter((contract) => !contract.passed)
       .map((contract) => `${contract.label}: ${contract.actualText} (${contract.detail})`),
+    changeSize: evaluation.changeSize,
     regressions: evaluation.regressions.map((regression) => ({
+      testId: regression.testId,
+      label: regression.label,
       spotId: regression.spotId,
       passed: regression.passed,
-      beforeRate: regression.beforeRate,
-      afterRate: regression.afterRate,
+      spotBefore: regression.spotBefore,
+      spotAfter: regression.spotAfter,
+      replayBefore: regression.replayBefore,
+      replayAfter: regression.replayAfter,
       drop: regression.drop,
       message: regression.message,
     })),
@@ -401,12 +416,23 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
       return;
     }
 
-    const regressionSpots = extractRegressionSpots(options.runStore.listTests());
+    const savedTests = options.runStore.listTests();
+    const regressionTests = buildRegressionTests(savedTests);
+    const regressionSpots = [
+      ...new Set(
+        regressionTests
+          .map((test) => test.spotId)
+          .filter((spotId): spotId is SpotId => spotId !== null),
+      ),
+    ];
+    const bracket = measureLedgeJump(runData.events, review.deathFrame);
+    const jumpLateFrames = bracket?.deltaFrames ?? null;
     const baselineCache = new Map<string, GhostMetrics>();
+    const runBaselineCache = new Map<string, RunGhostMetrics>();
     let simulations = 0;
     let round = 1;
     let roundsRun = 0;
-    const allEvaluations: PatchEvaluation[] = [];
+    const allEvaluations: Array<{ evaluation: PatchEvaluation; round: number }> = [];
     let diagnosisText = '';
     let feelTerms: string[] = [];
 
@@ -468,6 +494,27 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
       });
     };
 
+    const ensureRunBaseline = async (tests: readonly RegressionTestSpec[]): Promise<void> => {
+      const missing = tests.filter((test) => !runBaselineCache.has(test.id));
+      if (missing.length === 0) {
+        return;
+      }
+      const metrics = await runRunGhostBatch(
+        missing.map((test) => ({
+          runId: test.id,
+          run: test.run,
+          params: beforeParams,
+          persona: 'average' as const,
+          n: FIX_LOOP_GHOST_COUNT,
+          seed: FIX_LOOP_SEED,
+        })),
+      );
+      checkAlive();
+      missing.forEach((test, index) => {
+        runBaselineCache.set(test.id, metrics[index]);
+      });
+    };
+
     const evaluatePatch = async (
       patch: FixPatch,
       proposal: FixProposal,
@@ -497,6 +544,7 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
       checkAlive();
       checkDeadline();
       await ensureBaseline(list);
+      await ensureRunBaseline(regressionTests);
       checkAlive();
       checkDeadline();
 
@@ -507,12 +555,27 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         n: FIX_LOOP_GHOST_COUNT,
         seed: FIX_LOOP_SEED,
       }));
-      const metricsList = await runGhostBatch(requests);
+      const runRequests = regressionTests.map((test) => ({
+        runId: test.id,
+        run: test.run,
+        params,
+        persona: 'average' as const,
+        n: FIX_LOOP_GHOST_COUNT,
+        seed: FIX_LOOP_SEED,
+      }));
+      const [metricsList, runMetricsList] = await Promise.all([
+        runGhostBatch(requests),
+        runRunGhostBatch(runRequests),
+      ]);
       checkAlive();
 
       const candidateMap = new Map<string, GhostMetrics>();
       list.forEach((entry, index) => {
         candidateMap.set(metricsKey(entry.spotId, entry.persona), metricsList[index]);
+      });
+      const candidateRunMap = new Map<string, RunGhostMetrics>();
+      regressionTests.forEach((test, index) => {
+        candidateRunMap.set(test.id, runMetricsList[index]);
       });
 
       const getCandidate = (spotId: SpotId, persona: PersonaId) =>
@@ -526,7 +589,23 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         getCandidate,
         getBaseline,
       );
-      const regressions = evaluateRegressions(regressionSpots, getBaseline, getCandidate);
+      const regressions: RegressionCheck[] = regressionTests.map((test) => {
+        const spotBefore =
+          test.spotId !== null ? (getBaseline(test.spotId, 'average')?.successRate ?? null) : null;
+        const spotAfter =
+          test.spotId !== null ? (getCandidate(test.spotId, 'average')?.successRate ?? null) : null;
+        const beforeRun = runBaselineCache.get(test.id);
+        const afterRun = candidateRunMap.get(test.id);
+        return summarizeRegression({
+          test,
+          spotBefore,
+          spotAfter,
+          replayBefore: beforeRun?.successRate ?? 0,
+          replayAfter: afterRun?.successRate ?? 0,
+          exactBefore: beforeRun?.exactSuccess ?? false,
+          exactAfter: afterRun?.exactSuccess ?? false,
+        });
+      });
       const personaMetrics = Object.fromEntries(
         PERSONA_IDS.map((persona) => [
           persona,
@@ -534,6 +613,7 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         ]),
       ) as Record<PersonaId, GhostMetrics>;
       const averageSuccess = averagePersonaSuccess(personaMetrics);
+      const changeSize = patchChangeSize(beforeParams, patch.changes);
       const passed =
         contracts.every((contract) => contract.passed) &&
         regressions.every((regression) => regression.passed);
@@ -544,10 +624,13 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         patchNotes: proposal.patchNotes,
         personaMetrics,
         averageSuccess,
+        changeSize,
         contracts,
         regressions,
         passed,
-        simulatedGhosts: requests.reduce((sum, entry) => sum + entry.n, 0),
+        simulatedGhosts:
+          requests.reduce((sum, entry) => sum + entry.n, 0) +
+          runRequests.reduce((sum, entry) => sum + entry.n, 0),
       };
     };
 
@@ -563,6 +646,27 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         ]),
       ) as Record<PersonaId, GhostMetrics>;
 
+      const splitAfter = simulateSplitReplaySide(runData, evaluation.params, deathSpotId);
+      const afterVerdict: AfterVerdict = buildAfterVerdict({
+        success: splitAfter.success,
+        spotId: deathSpotId,
+        stopFrame: splitAfter.stopFrame,
+        jumpLateFrames,
+        averageGhostSuccess: evaluation.personaMetrics.average.successRate,
+      });
+      const candidates: CandidateSummary[] = allEvaluations.map((entry) => ({
+        round: entry.round,
+        patchName: entry.evaluation.patch.name,
+        passed: entry.evaluation.passed,
+        changeSize: entry.evaluation.changeSize,
+        averageSuccess: entry.evaluation.averageSuccess,
+        failedContracts: entry.evaluation.contracts
+          .filter((contract) => !contract.passed)
+          .map((contract) => `${contract.label}: ${contract.actualText}`),
+        regressions: entry.evaluation.regressions,
+        selected: entry.evaluation === evaluation,
+      }));
+
       return {
         run: runData,
         request,
@@ -576,9 +680,12 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         afterParams: evaluation.params,
         contracts: evaluation.contracts,
         regressions: evaluation.regressions,
+        candidates,
         beforeMetrics,
         afterMetrics: evaluation.personaMetrics,
         passed: evaluation.passed,
+        changeSize: evaluation.changeSize,
+        afterVerdict,
         rounds: roundsCount,
         simulations,
         elapsedMs,
@@ -589,7 +696,6 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
     let selected: PatchEvaluation | null = null;
 
     try {
-      const bracket = measureLedgeJump(runData.events, review.deathFrame);
       const measuredFacts = buildMeasuredFacts(review, bracket, deathSpotId);
       const startFrame = Math.max(0, review.deathFrame - 179);
       const eventSummary = runData.events
@@ -652,7 +758,7 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
           simulations += evaluation.simulatedGhosts;
           updateCounter();
           roundEvaluations.push(evaluation);
-          allEvaluations.push(evaluation);
+          allEvaluations.push({ evaluation, round });
           options.panel.setFixProgress(
             `Round ${round}: tested ${index + 1}/${proposal.patches.length} patches · ${
               evaluation.patch.name
@@ -668,7 +774,7 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         }
 
         if (round >= FIX_LOOP_MAX_ROUNDS || performance.now() >= deadline) {
-          selected = selectBestEvaluation(allEvaluations);
+          selected = selectBestEvaluation(allEvaluations.map((entry) => entry.evaluation));
           break;
         }
 
@@ -727,7 +833,7 @@ export function createFixLoopController(options: FixLoopOptions): FixLoopHandle 
         (error instanceof Error && /timed out|20 s|time budget/i.test(error.message));
 
       if (isTimeout && allEvaluations.length > 0 && diagnosisText) {
-        selected = selectBestEvaluation(allEvaluations);
+        selected = selectBestEvaluation(allEvaluations.map((entry) => entry.evaluation));
         if (selected) {
           const outcome = buildOutcome(selected, roundsRun || round, elapsedMs);
           lastOutcome = outcome;

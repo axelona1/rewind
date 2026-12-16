@@ -1,5 +1,13 @@
 import { DEFAULT_MECHANICS_PARAMS, type MechanicsParams, type SpotId } from '../engine';
-import { metricsFromGhosts, sampleGhostSpecs, simulateGhostSpec } from './ghosts';
+import {
+  metricsFromGhosts,
+  replayExactRun,
+  runMetricsFromGhosts,
+  sampleGhostSpecs,
+  sampleRunGhostSpecs,
+  simulateGhostSpec,
+  simulateRunGhostSpec,
+} from './ghosts';
 import type { PersonaId } from './personas';
 import type {
   GhostMetrics,
@@ -7,7 +15,8 @@ import type {
   GhostResult,
   GhostSpec,
   GhostWorkerRequest,
-  GhostWorkerResponse,
+  RunGhostMetrics,
+  RunGhostRequest,
 } from './types';
 
 export interface GhostPoolOptions {
@@ -19,15 +28,18 @@ export interface GhostPoolOptions {
   chunkSize?: number;
 }
 
-interface GhostPlan {
-  request: GhostRequest;
+/** One plan of sampled specs plus how to run it on a worker or the main thread. */
+interface SpecPlan {
   specs: GhostSpec[];
+  messageFor: (jobId: number, specs: GhostSpec[]) => GhostWorkerRequest;
+  runSync: (specs: GhostSpec[]) => GhostResult[];
 }
 
 interface GhostJob {
   jobId: number;
   planIndex: number;
-  specs: GhostSpec[];
+  message: GhostWorkerRequest;
+  expectedCount: number;
 }
 
 const DEFAULT_CHUNK_SIZE = 25;
@@ -46,20 +58,15 @@ function defaultWorkerCount(): number {
   return clampWorkerCount(Math.floor(cores / 2) || WORKER_MIN);
 }
 
-function runPlansSync(plans: readonly GhostPlan[]): GhostMetrics[] {
-  return plans.map((plan) => {
-    const ghosts = plan.specs.map((spec) =>
-      simulateGhostSpec(plan.request.spotId, plan.request.params, spec),
-    );
-    return metricsFromGhosts(plan.request, ghosts);
-  });
+function runSpecPlansSync(plans: readonly SpecPlan[]): GhostResult[][] {
+  return plans.map((plan) => plan.runSync(plan.specs));
 }
 
-function runPlansWithWorkers(
-  plans: readonly GhostPlan[],
+function runSpecPlansWithWorkers(
+  plans: readonly SpecPlan[],
   workerCountInput: number,
   chunkSizeInput: number,
-): Promise<GhostMetrics[]> {
+): Promise<GhostResult[][]> {
   return new Promise((resolve, reject) => {
     const chunkSize = Math.max(1, Math.floor(chunkSizeInput) || DEFAULT_CHUNK_SIZE);
     const jobs: GhostJob[] = [];
@@ -67,16 +74,19 @@ function runPlansWithWorkers(
     for (let planIndex = 0; planIndex < plans.length; planIndex += 1) {
       const specs = plans[planIndex].specs;
       for (let start = 0; start < specs.length; start += chunkSize) {
+        const chunk = specs.slice(start, start + chunkSize);
+        const jobId = jobs.length;
         jobs.push({
-          jobId: jobs.length,
+          jobId,
           planIndex,
-          specs: specs.slice(start, start + chunkSize),
+          message: plans[planIndex].messageFor(jobId, chunk),
+          expectedCount: chunk.length,
         });
       }
     }
 
     if (jobs.length === 0) {
-      resolve(plans.map((plan) => metricsFromGhosts(plan.request, [])));
+      resolve(plans.map(() => []));
       return;
     }
 
@@ -109,7 +119,7 @@ function runPlansWithWorkers(
       }
 
       workers.forEach((worker) => {
-        worker.onmessage = (event: MessageEvent<GhostWorkerResponse>) => {
+        worker.onmessage = (event: MessageEvent<{ type: string } & Record<string, unknown>>) => {
           if (settled) {
             return;
           }
@@ -119,25 +129,27 @@ function runPlansWithWorkers(
             fail(
               new Error(
                 data && data.type === 'error'
-                  ? data.message
+                  ? String(data.message)
                   : 'Ghost worker returned an invalid message',
               ),
             );
             return;
           }
 
-          const job = jobs[data.jobId];
+          const jobId = Number(data.jobId);
+          const job = jobs[jobId];
           if (!job) {
             fail(new Error('Ghost worker returned an unknown job'));
             return;
           }
-          if (!Array.isArray(data.ghosts) || data.ghosts.length !== job.specs.length) {
+          const ghosts = data.ghosts;
+          if (!Array.isArray(ghosts) || ghosts.length !== job.expectedCount) {
             fail(new Error('Ghost worker returned the wrong result count'));
             return;
           }
 
           const target = resultsByPlan[job.planIndex];
-          for (const ghost of data.ghosts) {
+          for (const ghost of ghosts as GhostResult[]) {
             if (
               !Number.isInteger(ghost.index) ||
               ghost.index < 0 ||
@@ -163,15 +175,7 @@ function runPlansWithWorkers(
 
             settled = true;
             cleanup();
-            try {
-              resolve(
-                plans.map((plan, planIndex) =>
-                  metricsFromGhosts(plan.request, resultsByPlan[planIndex]),
-                ),
-              );
-            } catch (error) {
-              reject(error instanceof Error ? error : new Error(String(error)));
-            }
+            resolve(resultsByPlan);
           }
         };
 
@@ -185,14 +189,7 @@ function runPlansWithWorkers(
 
       for (const job of jobs) {
         const worker = workers[job.jobId % workers.length];
-        const message: GhostWorkerRequest = {
-          type: 'simulate',
-          jobId: job.jobId,
-          spotId: plans[job.planIndex].request.spotId,
-          params: plans[job.planIndex].request.params,
-          specs: job.specs,
-        };
-        worker.postMessage(message);
+        worker.postMessage(job.message);
       }
     } catch (error) {
       fail(error);
@@ -201,10 +198,39 @@ function runPlansWithWorkers(
 }
 
 /**
+ * Run sampled spec plans with the worker pool, or on the main thread when
+ * workers are unavailable or fail. Results are merged by ghost index, so the
+ * metrics are identical regardless of worker count or scheduling.
+ */
+async function dispatchSpecPlans<T>(
+  plans: readonly SpecPlan[],
+  options: GhostPoolOptions,
+  finalize: (resultsByPlan: GhostResult[][]) => T,
+): Promise<T> {
+  const workersAvailable =
+    !options.forceFallback && typeof window !== 'undefined' && typeof Worker !== 'undefined';
+
+  if (!workersAvailable) {
+    return finalize(runSpecPlansSync(plans));
+  }
+
+  try {
+    const results = await runSpecPlansWithWorkers(
+      plans,
+      options.workerCount ?? defaultWorkerCount(),
+      options.chunkSize ?? DEFAULT_CHUNK_SIZE,
+    );
+    return finalize(results);
+  } catch {
+    // Workers failed (CSP, load error, crash, bad message): compute everything here.
+    return finalize(runSpecPlansSync(plans));
+  }
+}
+
+/**
  * Run N ghosts x K param candidates in parallel with a 2-4 Web Worker pool.
  * Specs are sampled on the main thread and results are merged by index, so the
- * metrics are identical regardless of worker count or scheduling. Falls back
- * to the main thread if workers are unavailable or fail.
+ * metrics are identical regardless of worker count or scheduling.
  */
 export async function runGhostBatch(
   requests: readonly GhostRequest[],
@@ -214,28 +240,51 @@ export async function runGhostBatch(
     return [];
   }
 
-  const plans: GhostPlan[] = requests.map((request) => ({
-    request,
+  const plans: SpecPlan[] = requests.map((request) => ({
     specs: sampleGhostSpecs(request.spotId, request.persona, request.n, request.seed),
+    messageFor: (jobId, specs) => ({
+      type: 'simulate',
+      jobId,
+      spotId: request.spotId,
+      params: request.params,
+      specs,
+    }),
+    runSync: (specs) => specs.map((spec) => simulateGhostSpec(request.spotId, request.params, spec)),
   }));
 
-  const workersAvailable =
-    !options.forceFallback && typeof window !== 'undefined' && typeof Worker !== 'undefined';
+  return dispatchSpecPlans(plans, options, (results) =>
+    results.map((ghosts, index) => metricsFromGhosts(requests[index], ghosts)),
+  );
+}
 
-  if (!workersAvailable) {
-    return runPlansSync(plans);
+/**
+ * Replay each recorded Run with persona-sampled ghosts (plus one exact-input
+ * replay) for K param candidates, in the same worker pool as spot trials.
+ */
+export async function runRunGhostBatch(
+  requests: readonly RunGhostRequest[],
+  options: GhostPoolOptions = {},
+): Promise<RunGhostMetrics[]> {
+  if (requests.length === 0) {
+    return [];
   }
 
-  try {
-    return await runPlansWithWorkers(
-      plans,
-      options.workerCount ?? defaultWorkerCount(),
-      options.chunkSize ?? DEFAULT_CHUNK_SIZE,
-    );
-  } catch {
-    // Workers failed (CSP, load error, crash, bad message): compute everything here.
-    return runPlansSync(plans);
-  }
+  const exactSuccess = requests.map((request) => replayExactRun(request.run, request.params).success);
+  const plans: SpecPlan[] = requests.map((request) => ({
+    specs: sampleRunGhostSpecs(request.persona, request.n, request.seed),
+    messageFor: (jobId, specs) => ({
+      type: 'simulate-run',
+      jobId,
+      run: request.run,
+      params: request.params,
+      specs,
+    }),
+    runSync: (specs) => specs.map((spec) => simulateRunGhostSpec(request.run, request.params, spec)),
+  }));
+
+  return dispatchSpecPlans(plans, options, (results) =>
+    results.map((ghosts, index) => runMetricsFromGhosts(requests[index], ghosts, exactSuccess[index])),
+  );
 }
 
 export async function runGhostsAsync(

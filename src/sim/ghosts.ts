@@ -26,6 +26,8 @@ import type {
   GhostRequest,
   GhostResult,
   GhostSpec,
+  RunGhostMetrics,
+  RunGhostRequest,
   TimingWindow,
   TrailPoint,
 } from './types';
@@ -78,6 +80,33 @@ export function simulateGhostSpec(
     earlyRelease: spec.earlyRelease,
     jumpHoldFrames: spec.jumpHoldFrames ?? undefined,
   });
+}
+
+/**
+ * Deterministically sample ghost specs for replaying a recorded Run.
+ * Mirrors the sampling used by ghostsFromRun so sync and worker paths agree.
+ */
+export function sampleRunGhostSpecs(persona: PersonaId, n: number, seed: number): GhostSpec[] {
+  const count = Math.max(0, Math.floor(n));
+  const config = PERSONAS[persona];
+  const rng = mulberry32(seed);
+  const specs: GhostSpec[] = [];
+
+  for (let index = 0; index < count; index += 1) {
+    const offset = clampOffset(
+      roundOffset(sampleNormal(rng, config.offsetMean, config.offsetSd)),
+    );
+    const roll = rng();
+    const earlyRelease = roll < config.earlyReleaseChance;
+    specs.push({
+      index,
+      offset,
+      earlyRelease,
+      jumpHoldFrames: earlyRelease ? config.earlyReleaseHoldFrames : null,
+    });
+  }
+
+  return specs;
 }
 
 function aggregateGhosts(ghosts: readonly GhostResult[]) {
@@ -226,8 +255,7 @@ function replayRunGhost(
   earlyRelease: boolean,
   earlyReleaseHoldFrames: number,
   index: number,
-): GhostResult {
-  const shiftedInputs = shiftRunInputs(
+): GhostResult {  const shiftedInputs = shiftRunInputs(
     run.inputs,
     offset,
     earlyRelease ? earlyReleaseHoldFrames : null,
@@ -276,6 +304,10 @@ function replayRunGhost(
     if (state.status !== 'running') {
       break;
     }
+    // The target spot is behind us and the player is safely grounded: stop.
+    if (exitReached && state.grounded) {
+      break;
+    }
   }
 
   const success =
@@ -294,6 +326,56 @@ function replayRunGhost(
     maxJumpHeight: Math.round(Math.max(0, startY - minY) * 100) / 100,
     timeToLand: landedFrame ?? 0,
     trail,
+  };
+}
+
+function runGhostContext(run: Run): { targetSpot: SpotId | null; exitX: number | null } {
+  const targetSpot = targetSpotForRun(run);
+  return { targetSpot, exitX: targetSpot ? getTrialExitX(targetSpot) : null };
+}
+
+/** Replay a recorded Run with one sampled ghost spec (timing-shifted inputs). */
+export function simulateRunGhostSpec(run: Run, params: MechanicsParams, spec: GhostSpec): GhostResult {
+  const { targetSpot, exitX } = runGhostContext(run);
+  return replayRunGhost(
+    run,
+    params,
+    targetSpot,
+    exitX,
+    spec.offset,
+    spec.earlyRelease,
+    spec.jumpHoldFrames ?? 0,
+    spec.index,
+  );
+}
+
+/** Replay the exact recorded inputs once (no timing shift) at its target spot. */
+export function replayExactRun(run: Run, params: MechanicsParams): GhostResult {
+  return simulateRunGhostSpec(run, params, {
+    index: 0,
+    offset: 0,
+    earlyRelease: false,
+    jumpHoldFrames: null,
+  });
+}
+
+/** Build run-replay metrics from already simulated ghosts plus the exact replay. */
+export function runMetricsFromGhosts(
+  request: RunGhostRequest,
+  ghosts: readonly GhostResult[],
+  exactSuccess: boolean,
+): RunGhostMetrics {
+  const sorted = [...ghosts].sort((a, b) => a.index - b.index);
+  const aggregate = aggregateGhosts(sorted);
+  return {
+    runId: request.runId,
+    spotId: runGhostContext(request.run).targetSpot,
+    persona: request.persona,
+    n: sorted.length,
+    seed: request.seed,
+    ...aggregate,
+    exactSuccess,
+    ghosts: sorted,
   };
 }
 
@@ -325,31 +407,11 @@ export function ghostsFromRun(
   seed = 1,
 ): GhostMetrics {
   const count = Math.max(0, Math.floor(n));
-  const config = PERSONAS[persona];
-  const rng = mulberry32(seed);
   const targetSpot = targetSpotForRun(run);
   const exitX = targetSpot ? getTrialExitX(targetSpot) : null;
-  const ghosts: GhostResult[] = [];
-
-  for (let index = 0; index < count; index += 1) {
-    const offset = clampOffset(
-      roundOffset(sampleNormal(rng, config.offsetMean, config.offsetSd)),
-    );
-    const roll = rng();
-    const earlyRelease = roll < config.earlyReleaseChance;
-    ghosts.push(
-      replayRunGhost(
-        run,
-        params,
-        targetSpot,
-        exitX,
-        offset,
-        earlyRelease,
-        config.earlyReleaseHoldFrames,
-        index,
-      ),
-    );
-  }
+  const ghosts = sampleRunGhostSpecs(persona, count, seed).map((spec) =>
+    simulateRunGhostSpec(run, params, spec),
+  );
 
   const aggregate = aggregateGhosts(ghosts);
   return {

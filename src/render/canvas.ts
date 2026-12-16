@@ -53,6 +53,8 @@ export interface SplitPaneStats {
   accent: string;
   subtitle?: string;
   statusText: string;
+  /** Extra honest line under the status (used when AFTER exact inputs still fall). */
+  detailText?: string;
   successByPersona: ReadonlyArray<{ label: string; rate: number }>;
   timingWindow: TimingWindow;
 }
@@ -650,6 +652,50 @@ function drawSplitPaneHeader(
   ctx.restore();
 }
 
+function wrapCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number,
+): string[] {
+  const words = text.split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let current = '';
+  let index = 0;
+
+  while (index < words.length) {
+    const word = words[index];
+    const candidate = current ? `${current} ${word}` : word;
+    if (!current || ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+      index += 1;
+      continue;
+    }
+    if (lines.length === maxLines - 1) {
+      // Last allowed line: keep the remaining words, then ellipsize below.
+      current = candidate;
+      index += 1;
+      continue;
+    }
+    lines.push(current);
+    current = word;
+    index += 1;
+  }
+  if (current) {
+    lines.push(current);
+  }
+
+  const lastIndex = lines.length - 1;
+  if (lastIndex >= 0 && ctx.measureText(lines[lastIndex]).width > maxWidth) {
+    let clipped = lines[lastIndex];
+    while (clipped.length > 1 && ctx.measureText(`${clipped}…`).width > maxWidth) {
+      clipped = clipped.slice(0, -1);
+    }
+    lines[lastIndex] = `${clipped}…`;
+  }
+  return lines;
+}
+
 function drawSplitPaneStats(
   ctx: CanvasRenderingContext2D,
   paneX: number,
@@ -670,16 +716,27 @@ function drawSplitPaneStats(
   if (stats.subtitle) {
     ctx.font = `500 10.5px ${FONT_UI}`;
     ctx.fillStyle = 'rgba(138, 160, 173, 0.9)';
-    ctx.fillText(stats.subtitle, paneX + 18, top + 40);
+    ctx.fillText(stats.subtitle, paneX + 18, top + 39);
+  }
+
+  let contentTop = top + 60;
+  if (stats.detailText) {
+    ctx.font = `600 10px ${FONT_UI}`;
+    ctx.fillStyle = stats.accent;
+    const lines = wrapCanvasText(ctx, stats.detailText, halfWidth - 36, 2);
+    lines.forEach((line, index) => {
+      ctx.fillText(line, paneX + 18, top + 53 + index * 12);
+    });
+    contentTop = top + 53 + lines.length * 12 + 4;
   }
 
   // Success rate per persona.
   ctx.font = `700 9.5px ${FONT_UI}`;
   ctx.fillStyle = 'rgba(138, 160, 173, 0.9)';
-  ctx.fillText('SUCCESS RATE · 300 GHOSTS PER PERSONA', paneX + 18, top + 62);
+  ctx.fillText('SUCCESS RATE · 300 GHOSTS PER PERSONA', paneX + 18, contentTop);
 
   stats.successByPersona.forEach((entry, index) => {
-    const y = top + 86 + index * 25;
+    const y = contentTop + 24 + index * 25;
     const rate = Math.max(0, Math.min(1, entry.rate));
 
     ctx.font = `600 12px ${FONT_UI}`;
@@ -710,9 +767,10 @@ function drawSplitPaneStats(
 
   // Timing window in frames.
   const window = stats.timingWindow;
+  const windowTop = contentTop + 96;
   ctx.font = `700 9.5px ${FONT_UI}`;
   ctx.fillStyle = 'rgba(138, 160, 173, 0.9)';
-  ctx.fillText('TIMING WINDOW', paneX + 18, top + 158);
+  ctx.fillText('TIMING WINDOW', paneX + 18, windowTop);
 
   let windowText = 'none (0 frames)';
   if (window.offsets.length > 0) {
@@ -724,11 +782,11 @@ function drawSplitPaneStats(
   }
   ctx.font = `600 12px ${FONT_MONO}`;
   ctx.fillStyle = '#e6f1f5';
-  ctx.fillText(windowText, paneX + 18, top + 177);
+  ctx.fillText(windowText, paneX + 18, windowTop + 19);
 
   const offsets = new Set(window.offsets);
   const stripX = paneX + 18;
-  const stripY = top + 188;
+  const stripY = windowTop + 30;
   const cellWidth = 10;
   const cellHeight = 14;
   for (let offset = -12; offset <= 12; offset += 1) {
@@ -745,9 +803,9 @@ function drawSplitPaneStats(
   ctx.font = `600 9px ${FONT_MONO}`;
   ctx.fillStyle = 'rgba(138, 160, 173, 0.8)';
   ctx.textAlign = 'center';
-  ctx.fillText('-12', stripX + 10, top + 214);
-  ctx.fillText('0', stripX + 12.5 * cellWidth, top + 214);
-  ctx.fillText('+12', stripX + 24.5 * cellWidth, top + 214);
+  ctx.fillText('-12', stripX + 10, windowTop + 56);
+  ctx.fillText('0', stripX + 12.5 * cellWidth, windowTop + 56);
+  ctx.fillText('+12', stripX + 24.5 * cellWidth, windowTop + 56);
   ctx.textAlign = 'left';
 
   // Keep the pane's right edge visually separated.

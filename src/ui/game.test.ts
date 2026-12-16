@@ -7,7 +7,9 @@ import {
   type MechanicsParams,
   type Run,
 } from '../engine';
+import { buildAfterVerdict } from './afterVerdict';
 import { simulateSplitReplaySide } from './game';
+import { measureLedgeJump } from './timeline';
 
 function recordLateGapDeath(pressAfterLeaving: number): Run {
   const recorder = createRunRecorder(LEVEL, DEFAULT_MECHANICS_PARAMS, 'late-death');
@@ -50,4 +52,39 @@ describe('split replay sides', () => {
     expect(finalAfter.grounded).toBe(true);
     expect(finalAfter.x).toBeGreaterThan(180);
   });
+
+  it('labels AFTER amber when the exact recorded inputs still die', () => {
+    const run = recordLateGapDeath(2);
+    // Jump buffering does not rescue a mid-air late press: the exact inputs die.
+    const after = simulateSplitReplaySide(run, withParams({ jumpBufferFrames: 2 }), 'late-gap');
+    expect(after.success).toBe(false);
+
+    const bracket = measureLedgeJump(run.events, run.inputs.length);
+    expect(bracket?.deltaFrames).toBe(2);
+
+    const verdict = buildAfterVerdict({
+      success: after.success,
+      spotId: 'late-gap',
+      stopFrame: after.stopFrame,
+      jumpLateFrames: bracket?.deltaFrames ?? null,
+      averageGhostSuccess: 0.8,
+    });
+    expect(verdict.tone).toBe('still-falls');
+    expect(verdict.detailText).toBe(
+      'Your exact inputs still fall (jump pressed 2 frames late), but 80.0% of average ghosts now clear it.',
+    );
+
+    // The coyote patch clears the same inputs, so its verdict is green.
+    const fixed = simulateSplitReplaySide(run, withParams({ coyoteFrames: 4 }), 'late-gap');
+    const greenVerdict = buildAfterVerdict({
+      success: fixed.success,
+      spotId: 'late-gap',
+      stopFrame: fixed.stopFrame,
+      jumpLateFrames: bracket?.deltaFrames ?? null,
+      averageGhostSuccess: 0.9,
+    });
+    expect(greenVerdict.tone).toBe('cleared');
+    expect(greenVerdict.detailText).toBeNull();
+  });
 });
+

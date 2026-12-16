@@ -1,4 +1,4 @@
-import type { GameStatus, MechanicsParams, SpotId } from '../engine';
+import type { GameStatus, MechanicsParams, Run, SpotId } from '../engine';
 import type { PersonaId } from './personas';
 
 export interface TrailPoint {
@@ -57,13 +57,45 @@ export interface GhostRequest {
   seed: number;
 }
 
-export interface GhostWorkerRequest {
-  type: 'simulate';
-  jobId: number;
-  spotId: SpotId;
+export interface RunGhostRequest {
+  runId: string;
+  run: Run;
   params: MechanicsParams;
-  specs: GhostSpec[];
+  persona: PersonaId;
+  n: number;
+  seed: number;
 }
+
+export interface RunGhostMetrics {
+  runId: string;
+  spotId: SpotId | null;
+  persona: PersonaId;
+  n: number;
+  seed: number;
+  successRate: number;
+  maxJumpHeight: number;
+  timeToLand: number;
+  deaths: Partial<Record<SpotId, number>>;
+  /** Whether the exact recorded inputs (no timing shift) clear the spot. */
+  exactSuccess: boolean;
+  ghosts: GhostResult[];
+}
+
+export type GhostWorkerRequest =
+  | {
+      type: 'simulate';
+      jobId: number;
+      spotId: SpotId;
+      params: MechanicsParams;
+      specs: GhostSpec[];
+    }
+  | {
+      type: 'simulate-run';
+      jobId: number;
+      run: Run;
+      params: MechanicsParams;
+      specs: GhostSpec[];
+    };
 
 export type GhostWorkerResponse =
   | { type: 'result'; jobId: number; ghosts: GhostResult[] }

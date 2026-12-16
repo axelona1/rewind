@@ -49,7 +49,7 @@ export function mountApp(root: HTMLElement): void {
 
   const status = document.createElement('span');
   status.className = 'pill';
-  status.textContent = 'P6 · Fix loop';
+  status.textContent = 'P7 · Regression & results';
 
   topbar.append(brand, status);
 
@@ -114,6 +114,7 @@ export function mountApp(root: HTMLElement): void {
         beforeMetrics: outcome.beforeMetrics,
         afterMetrics: outcome.afterMetrics,
         patchName: outcome.patchName,
+        afterVerdict: outcome.afterVerdict,
       });
       splitSummary.show(outcome);
     },

@@ -44,9 +44,15 @@ export interface ContractEvaluation {
 }
 
 export interface RegressionCheck {
-  spotId: SpotId;
-  beforeRate: number;
-  afterRate: number;
+  testId: string;
+  label: string;
+  spotId: SpotId | null;
+  spotBefore: number | null;
+  spotAfter: number | null;
+  replayBefore: number;
+  replayAfter: number;
+  exactBefore: boolean;
+  exactAfter: boolean;
   drop: number;
   passed: boolean;
   message: string;
@@ -58,6 +64,8 @@ export interface PatchEvaluation {
   patchNotes: string;
   personaMetrics: Record<PersonaId, GhostMetrics>;
   averageSuccess: number;
+  /** Sum of |new - old| / (max - min) over the params the patch changes. */
+  changeSize: number;
   contracts: ContractEvaluation[];
   regressions: RegressionCheck[];
   passed: boolean;
@@ -75,7 +83,7 @@ export function formatNumber(value: number): string {
   return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(4)));
 }
 
-function formatPercent(value: number): string {
+export function formatPercent(value: number): string {
   return `${(value * 100).toFixed(1)}%`;
 }
 
@@ -127,6 +135,33 @@ export function applyPatchParams(
   }
 
   return next;
+}
+
+/**
+ * Size of a patch: sum of |new - old| / (max - min) over the changed params.
+ * Smaller means a gentler change from the current params.
+ */
+export function patchChangeSize(
+  base: MechanicsParams,
+  changes: Record<string, number>,
+): number {
+  let total = 0;
+  for (const [key, value] of Object.entries(changes)) {
+    if (!(key in MECHANICS_PARAMS)) {
+      throw new Error(`Patch changes unknown parameter "${key}"`);
+    }
+    const paramKey = key as MechanicsParamKey;
+    const spec = MECHANICS_PARAMS[paramKey] as MechanicsParamSpec;
+    const oldValue = base[paramKey];
+    if (value === oldValue) {
+      continue;
+    }
+    const span = spec.max - spec.min;
+    if (span > 0) {
+      total += Math.abs(value - oldValue) / span;
+    }
+  }
+  return total;
 }
 
 export function paramSchemaForNexus() {
@@ -306,37 +341,6 @@ export function evaluateContracts(
   );
 }
 
-export function evaluateRegressions(
-  regressionSpots: readonly SpotId[],
-  getBaseline: MetricsLookup,
-  getCandidate: MetricsLookup,
-): RegressionCheck[] {
-  const checks: RegressionCheck[] = [];
-
-  for (const spotId of regressionSpots) {
-    const before = getBaseline(spotId, 'average');
-    const after = getCandidate(spotId, 'average');
-    if (!before || !after) {
-      continue;
-    }
-    const drop = before.successRate - after.successRate;
-    const passed = drop <= 0.05 + EPSILON;
-    const message = `${passed ? '' : 'breaks '}${spotId}: ${formatPercent(
-      before.successRate,
-    )} → ${formatPercent(after.successRate)}`;
-    checks.push({
-      spotId,
-      beforeRate: before.successRate,
-      afterRate: after.successRate,
-      drop,
-      passed,
-      message,
-    });
-  }
-
-  return checks;
-}
-
 export function failedCheckCount(evaluation: PatchEvaluation): number {
   return (
     evaluation.contracts.filter((contract) => !contract.passed).length +
@@ -345,8 +349,10 @@ export function failedCheckCount(evaluation: PatchEvaluation): number {
 }
 
 /**
- * Pick the best passing patch (highest average-persona success on the death
- * spot). If none passes, return the closest failing patch instead.
+ * Pick the patch to apply. Among patches that pass every contract and
+ * regression check, the smallest change from the current params wins;
+ * average-persona success is only a tie-breaker. If none passes, return the
+ * closest failure (fewest failed checks, then smallest change).
  */
 export function selectBestEvaluation(
   evaluations: readonly PatchEvaluation[],
@@ -366,6 +372,10 @@ export function selectBestEvaluation(
       if (failedDiff !== 0) {
         return failedDiff;
       }
+    }
+    const sizeDiff = a.changeSize - b.changeSize;
+    if (Math.abs(sizeDiff) > EPSILON) {
+      return sizeDiff;
     }
     if (Math.abs(b.averageSuccess - a.averageSuccess) > EPSILON) {
       return b.averageSuccess - a.averageSuccess;

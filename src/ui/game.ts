@@ -28,6 +28,7 @@ import {
 } from '../render/canvas';
 import { PERSONAS, PERSONA_IDS, type PersonaId } from '../sim/personas';
 import type { GhostMetrics } from '../sim/types';
+import { afterAccent, type AfterVerdict } from './afterVerdict';
 import { createDeathReview, type DeathReview } from './deathReview';
 import { RunStore } from './runStore';
 
@@ -39,6 +40,7 @@ export interface SplitReplayRequest {
   beforeMetrics: Record<PersonaId, GhostMetrics>;
   afterMetrics: Record<PersonaId, GhostMetrics>;
   patchName?: string;
+  afterVerdict: AfterVerdict;
 }
 
 export interface GameHandle {
@@ -160,12 +162,14 @@ function buildPaneStats(
   subtitle: string,
   metrics: Record<PersonaId, GhostMetrics>,
   statusText: string,
+  detailText: string | null = null,
 ): SplitPaneStats {
   return {
     label,
     accent,
     subtitle,
     statusText,
+    ...(detailText ? { detailText } : {}),
     successByPersona: PERSONA_IDS.map((persona) => ({
       label: PERSONAS[persona].label,
       rate: metrics[persona].successRate,
@@ -497,10 +501,11 @@ export function startGame(canvas: HTMLCanvasElement, options: GameOptions = {}):
       ),
       afterStats: buildPaneStats(
         'AFTER',
-        '#5ef2b0',
+        afterAccent(request.afterVerdict),
         request.patchName ?? 'patched params',
         request.afterMetrics,
-        afterSim.statusText,
+        request.afterVerdict.statusText,
+        request.afterVerdict.detailText,
       ),
       frame: 0,
       holdFrames: 0,

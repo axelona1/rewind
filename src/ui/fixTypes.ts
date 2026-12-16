@@ -2,6 +2,19 @@ import type { MechanicsParams, Run, SpotId } from '../engine';
 import type { ContractEvaluation, RegressionCheck } from '../sim/evaluate';
 import type { PersonaId } from '../sim/personas';
 import type { GhostMetrics } from '../sim/types';
+import type { AfterVerdict } from './afterVerdict';
+
+/** One candidate patch as shown in the Regression section. */
+export interface CandidateSummary {
+  round: number;
+  patchName: string;
+  passed: boolean;
+  changeSize: number;
+  averageSuccess: number;
+  failedContracts: string[];
+  regressions: RegressionCheck[];
+  selected: boolean;
+}
 
 /** Final result of one fix loop run, ready to render and replay. */
 export interface FixOutcome {
@@ -17,9 +30,12 @@ export interface FixOutcome {
   afterParams: MechanicsParams;
   contracts: ContractEvaluation[];
   regressions: RegressionCheck[];
+  candidates: CandidateSummary[];
   beforeMetrics: Record<PersonaId, GhostMetrics>;
   afterMetrics: Record<PersonaId, GhostMetrics>;
   passed: boolean;
+  changeSize: number;
+  afterVerdict: AfterVerdict;
   rounds: number;
   simulations: number;
   elapsedMs: number;

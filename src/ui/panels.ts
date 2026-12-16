@@ -2,7 +2,8 @@ import type { Level, MechanicsParams, Run } from '../engine';
 import { formatNumber } from '../sim/evaluate';
 import { createButton } from './buttons';
 import type { DeathReview } from './deathReview';
-import type { FixAppliedState, FixOutcome } from './fixTypes';
+import { downloadPatchExport } from './exportPatch';
+import type { CandidateSummary, FixAppliedState, FixOutcome } from './fixTypes';
 import { MAX_SAVED_RUNS, RunStore } from './runStore';
 
 export interface SidePanelOptions {
@@ -288,7 +289,12 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
   routerEmpty.textContent = 'No Nexus calls yet.';
   routerList.append(routerEmpty);
 
-  routerSection.append(routerHead, routerList);
+  const routerModels = document.createElement('div');
+  routerModels.className = 'router-models';
+  routerModels.dataset.role = 'router-models';
+  routerModels.hidden = true;
+
+  routerSection.append(routerHead, routerModels, routerList);
 
   body.append(routerSection);
   if (options.debugPanel) {
@@ -384,6 +390,101 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
         : 'Reverted — previous params restored.';
   }
 
+  function formatChangeSize(size: number): string {
+    return size.toFixed(3);
+  }
+
+  function makeRegressionCandidate(candidate: CandidateSummary): HTMLElement {
+    const card = document.createElement('div');
+    card.className = `regression-candidate regression-candidate--${
+      candidate.passed ? 'pass' : 'fail'
+    }`;
+    card.dataset.role = 'regression-candidate';
+    card.dataset.patch = candidate.patchName;
+    card.dataset.passed = String(candidate.passed);
+    card.dataset.selected = String(candidate.selected);
+
+    const head = document.createElement('div');
+    head.className = 'regression-candidate__head';
+
+    const statusWord = document.createElement('span');
+    statusWord.className = 'regression-candidate__status';
+    statusWord.textContent = candidate.passed ? 'PASS' : 'FAIL';
+
+    const name = document.createElement('strong');
+    name.className = 'regression-candidate__name';
+    name.textContent = `Round ${candidate.round} · ${candidate.patchName}`;
+
+    const meta = document.createElement('span');
+    meta.className = 'regression-candidate__meta';
+    meta.dataset.role = 'change-size';
+    meta.textContent = `change ${formatChangeSize(candidate.changeSize)} · avg ${(
+      candidate.averageSuccess * 100
+    ).toFixed(1)}%`;
+
+    head.append(statusWord, name, meta);
+
+    if (candidate.selected) {
+      const selectedChip = document.createElement('span');
+      selectedChip.className = 'regression-candidate__selected';
+      selectedChip.textContent = 'SELECTED';
+      head.append(selectedChip);
+    }
+
+    card.append(head);
+
+    if (!candidate.passed) {
+      const reason = document.createElement('p');
+      reason.className = 'regression-candidate__reason';
+      reason.dataset.role = 'candidate-reason';
+      const reasons = [
+        ...candidate.regressions.filter((regression) => !regression.passed).map((r) => r.message),
+        ...candidate.failedContracts,
+      ];
+      reason.textContent = reasons.length > 0 ? reasons.join(' · ') : 'Patch failed evaluation.';
+      card.append(reason);
+    }
+
+    const list = document.createElement('ul');
+    list.className = 'fix-regressions';
+    list.dataset.role = 'candidate-regressions';
+
+    for (const regression of candidate.regressions) {
+      const item = document.createElement('li');
+      item.className = `fix-regression fix-regression--${regression.passed ? 'pass' : 'fail'}`;
+      item.dataset.role = 'regression';
+      item.dataset.testId = regression.testId;
+      if (regression.spotId) {
+        item.dataset.spotId = regression.spotId;
+      }
+      item.dataset.status = regression.passed ? 'pass' : 'fail';
+
+      const statusEl = document.createElement('span');
+      statusEl.className = 'fix-regression__status';
+      statusEl.textContent = regression.passed ? 'PASS' : 'FAIL';
+      const testEl = document.createElement('span');
+      testEl.className = 'fix-regression__test';
+      testEl.textContent = regression.label;
+      const messageEl = document.createElement('span');
+      messageEl.className = 'fix-regression__message';
+      messageEl.textContent = regression.message;
+      const detailEl = document.createElement('span');
+      detailEl.className = 'fix-regression__detail';
+      detailEl.textContent =
+        `replay ghosts ${(regression.replayBefore * 100).toFixed(1)}% → ${(
+          regression.replayAfter * 100
+        ).toFixed(1)}% · exact inputs ${regression.exactBefore ? 'cleared' : 'fell'} → ${
+          regression.exactAfter ? 'cleared' : 'fell'
+        }`;
+
+      item.append(statusEl, testEl, messageEl, detailEl);
+      list.append(item);
+    }
+
+    card.append(list);
+    return card;
+  }
+
   function showFixResult(outcome: FixOutcome): void {
     clearFixResult();
     setFixProgress(null);
@@ -406,6 +507,14 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
       'en-US',
     )} simulations · ${(outcome.elapsedMs / 1000).toFixed(1)} s`;
     status.append(statusMeta);
+
+    const changeSizeLine = document.createElement('p');
+    changeSizeLine.className = 'fix-change-size';
+    changeSizeLine.dataset.role = 'change-size';
+    changeSizeLine.textContent = `Change size: ${formatChangeSize(
+      outcome.changeSize,
+    )} — sum of param moves as a fraction of each range; the smallest passing change wins.`;
+    status.append(changeSizeLine);
 
     const diagnosisBlock = document.createElement('div');
     diagnosisBlock.className = 'fix-block';
@@ -442,44 +551,58 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     rationale.textContent = outcome.patchRationale;
     patchBlock.append(patchTitle, patchName, rationale);
 
-    const diffTitle = document.createElement('h3');
-    diffTitle.textContent = 'Changed params';
-    const diffList = document.createElement('ul');
-    diffList.className = 'fix-diff';
-    diffList.dataset.role = 'patch-diff';
-    for (const key of Object.keys(outcome.patchChanges)) {
-      const oldValue = outcome.beforeParams[key as keyof MechanicsParams];
-      const newValue = outcome.afterParams[key as keyof MechanicsParams];
-      const item = document.createElement('li');
-      item.className = 'fix-diff__row';
-      item.dataset.param = key;
-      item.dataset.old = String(oldValue);
-      item.dataset.new = String(newValue);
-
-      const name = document.createElement('code');
-      name.textContent = key;
-      const oldEl = document.createElement('span');
-      oldEl.className = 'fix-diff__old';
-      oldEl.textContent = formatNumber(oldValue);
-      const arrow = document.createElement('span');
-      arrow.className = 'fix-diff__arrow';
-      arrow.textContent = '→';
-      const newEl = document.createElement('span');
-      newEl.className = 'fix-diff__new';
-      newEl.textContent = formatNumber(newValue);
-
-      item.append(name, oldEl, arrow, newEl);
-      diffList.append(item);
-    }
-    patchBlock.append(diffTitle, diffList);
-
     if (outcome.patchNotes) {
+      const notesTitle = document.createElement('h3');
+      notesTitle.textContent = 'Patch notes';
       const notes = document.createElement('p');
       notes.className = 'fix-patch-notes';
       notes.dataset.role = 'patch-notes';
       notes.textContent = outcome.patchNotes;
-      patchBlock.append(notes);
+      patchBlock.append(notesTitle, notes);
     }
+
+    const diffTitle = document.createElement('h3');
+    diffTitle.textContent = 'Changed params (old → new)';
+    const diffTable = document.createElement('table');
+    diffTable.className = 'fix-diff-table';
+    diffTable.dataset.role = 'patch-diff';
+
+    const headRow = document.createElement('tr');
+    for (const label of ['Param', 'Old', 'New']) {
+      const th = document.createElement('th');
+      th.scope = 'col';
+      th.textContent = label;
+      headRow.append(th);
+    }
+    const thead = document.createElement('thead');
+    thead.append(headRow);
+
+    const tbody = document.createElement('tbody');
+    for (const key of Object.keys(outcome.patchChanges)) {
+      const oldValue = outcome.beforeParams[key as keyof MechanicsParams];
+      const newValue = outcome.afterParams[key as keyof MechanicsParams];
+      const row = document.createElement('tr');
+      row.className = 'fix-diff__row';
+      row.dataset.param = key;
+      row.dataset.old = String(oldValue);
+      row.dataset.new = String(newValue);
+
+      const nameCell = document.createElement('td');
+      const code = document.createElement('code');
+      code.textContent = key;
+      nameCell.append(code);
+      const oldCell = document.createElement('td');
+      oldCell.className = 'fix-diff__old';
+      oldCell.textContent = formatNumber(oldValue);
+      const newCell = document.createElement('td');
+      newCell.className = 'fix-diff__new';
+      newCell.textContent = formatNumber(newValue);
+
+      row.append(nameCell, oldCell, newCell);
+      tbody.append(row);
+    }
+    diffTable.append(thead, tbody);
+    patchBlock.append(diffTitle, diffTable);
 
     const contractsBlock = document.createElement('div');
     contractsBlock.className = 'fix-block';
@@ -523,30 +646,36 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     }
     contractsBlock.append(contractsTitle, contractsList);
 
-    section.append(status, diagnosisBlock, patchBlock, contractsBlock);
+    // Regression: every saved test, pass/fail, for every candidate patch.
+    const regressionBlock = document.createElement('div');
+    regressionBlock.className = 'fix-block';
+    const regressionTitle = document.createElement('h3');
+    regressionTitle.textContent = `Regression — ${outcome.candidates.length} candidate patch${
+      outcome.candidates.length === 1 ? '' : 'es'
+    }`;
+    regressionBlock.append(regressionTitle);
 
-    if (outcome.regressions.length > 0) {
-      const regressionBlock = document.createElement('div');
-      regressionBlock.className = 'fix-block';
-      const regressionTitle = document.createElement('h3');
-      regressionTitle.textContent = `Regression checks (${outcome.regressions.length})`;
-      const regressionList = document.createElement('ul');
-      regressionList.className = 'fix-regressions';
-      regressionList.dataset.role = 'regressions';
-      for (const regression of outcome.regressions) {
-        const item = document.createElement('li');
-        item.className = `fix-regression fix-regression--${
-          regression.passed ? 'pass' : 'fail'
-        }`;
-        item.dataset.role = 'regression';
-        item.dataset.spotId = regression.spotId;
-        item.dataset.status = regression.passed ? 'pass' : 'fail';
-        item.textContent = `${regression.passed ? 'PASS' : 'FAIL'} · ${regression.message}`;
-        regressionList.append(item);
+    const hasSavedTests = outcome.candidates.some(
+      (candidate) => candidate.regressions.length > 0,
+    );
+    if (!hasSavedTests) {
+      const note = document.createElement('p');
+      note.className = 'panel__note';
+      note.dataset.role = 'regressions-empty';
+      note.textContent =
+        'No saved tests yet — save a death as a test to guard other spots against regressions.';
+      regressionBlock.append(note);
+    } else {
+      const candidateList = document.createElement('div');
+      candidateList.className = 'regression-candidates';
+      candidateList.dataset.role = 'regressions';
+      for (const candidate of outcome.candidates) {
+        candidateList.append(makeRegressionCandidate(candidate));
       }
-      regressionBlock.append(regressionTitle, regressionList);
-      section.append(regressionBlock);
+      regressionBlock.append(candidateList);
     }
+
+    section.append(status, diagnosisBlock, patchBlock, contractsBlock, regressionBlock);
 
     const actions = document.createElement('div');
     actions.className = 'fix-actions';
@@ -563,7 +692,12 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     tryAgainButton.dataset.action = 'try-again';
     tryAgainButton.addEventListener('click', () => options.onTryAgain?.());
 
-    actions.append(acceptButton, revertButton, tryAgainButton);
+    const exportButton = createButton('Export JSON');
+    exportButton.dataset.action = 'export-patch';
+    exportButton.title = 'Download the accepted params, patch notes, contracts and metrics';
+    exportButton.addEventListener('click', () => downloadPatchExport(outcome));
+
+    actions.append(acceptButton, revertButton, tryAgainButton, exportButton);
 
     const applied = document.createElement('p');
     applied.className = 'fix-applied';
@@ -734,12 +868,57 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
   });
 
   let routerCalls = 0;
+  const MODEL_PALETTE = [
+    '#22d3ee',
+    '#5ef2b0',
+    '#f5c451',
+    '#ff7a6b',
+    '#c084fc',
+    '#fb923c',
+    '#60a5fa',
+    '#f472b6',
+  ];
+  const seenModels = new Map<string, string>();
+
+  function modelColor(model: string): string {
+    let hash = 0;
+    for (let index = 0; index < model.length; index += 1) {
+      hash = (hash * 31 + model.charCodeAt(index)) >>> 0;
+    }
+    return MODEL_PALETTE[hash % MODEL_PALETTE.length];
+  }
+
+  function renderModelChips(): void {
+    routerModels.replaceChildren();
+    // One colored chip per model name, only when steps were served by
+    // different models.
+    if (seenModels.size < 2) {
+      routerModels.hidden = true;
+      return;
+    }
+    routerModels.hidden = false;
+    for (const [model, color] of seenModels) {
+      const chip = document.createElement('span');
+      chip.className = 'router-chip';
+      chip.dataset.role = 'router-model-chip';
+      chip.dataset.model = model;
+      chip.textContent = model;
+      chip.style.setProperty('--chip-color', color);
+      routerModels.append(chip);
+    }
+  }
 
   function addRouterTrace(entry: RouterTraceEntry): void {
     routerCalls += 1;
     if (routerCalls === 1) {
       routerList.replaceChildren();
+      seenModels.clear();
     }
+
+    if (entry.servedModel !== 'error' && !seenModels.has(entry.servedModel)) {
+      seenModels.set(entry.servedModel, modelColor(entry.servedModel));
+    }
+    renderModelChips();
 
     const row = document.createElement('li');
     row.className = 'router-row';
@@ -754,6 +933,13 @@ export function createSidePanel(level: Level, options: SidePanelOptions): SidePa
     const model = document.createElement('span');
     model.className = 'router-row__model';
     model.textContent = entry.servedModel;
+    if (entry.servedModel !== 'error') {
+      const dot = document.createElement('span');
+      dot.className = 'router-row__dot';
+      dot.style.backgroundColor =
+        seenModels.get(entry.servedModel) ?? modelColor(entry.servedModel);
+      model.prepend(dot);
+    }
 
     const latency = document.createElement('span');
     latency.className = 'router-row__latency';

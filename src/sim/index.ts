@@ -26,12 +26,28 @@ export {
 export {
   ghostsFromRun,
   metricsFromGhosts,
+  replayExactRun,
   runGhosts,
+  runMetricsFromGhosts,
   sampleGhostSpecs,
+  sampleRunGhostSpecs,
   shiftRunInputs,
   simulateGhostSpec,
+  simulateRunGhostSpec,
 } from './ghosts';
-export { runGhostBatch, runGhostsAsync, type GhostPoolOptions } from './ghostPool';
+export {
+  runGhostBatch,
+  runGhostsAsync,
+  runRunGhostBatch,
+  type GhostPoolOptions,
+} from './ghostPool';
+export {
+  REGRESSION_DROP_LIMIT,
+  summarizeRegression,
+  type RegressionCheck,
+  type RegressionInput,
+  type RegressionTestSpec,
+} from './regression';
 export type {
   GhostMetrics,
   GhostRequest,
@@ -39,6 +55,8 @@ export type {
   GhostSpec,
   GhostWorkerRequest,
   GhostWorkerResponse,
+  RunGhostMetrics,
+  RunGhostRequest,
   TimingWindow,
   TrailPoint,
 } from './types';

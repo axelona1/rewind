@@ -1,5 +1,6 @@
 import { PERSONAS, PERSONA_IDS } from '../sim/personas';
 import type { TimingWindow } from '../sim/types';
+import type { AfterVerdict } from './afterVerdict';
 import type { FixOutcome } from './fixTypes';
 
 export interface SplitSummaryHandle {
@@ -25,30 +26,44 @@ export function formatTimingWindow(window: TimingWindow): string {
   return `${window.width} frames (${formatOffset(first)}..${formatOffset(last)})`;
 }
 
-function makeSide(
-  side: 'before' | 'after',
-  label: string,
-  subtitle: string,
-  outcome: FixOutcome,
-): HTMLElement {
-  const metrics = side === 'before' ? outcome.beforeMetrics : outcome.afterMetrics;
+/** One cell per offset in [-12, +12]: lit cells are frames that still clear it. */
+function makeWindowBar(window: TimingWindow): HTMLElement {
+  const bar = document.createElement('div');
+  bar.className = 'split-card__cells';
+  bar.dataset.role = 'timing-window-bar';
+  const offsets = new Set(window.offsets);
+
+  for (let offset = -12; offset <= 12; offset += 1) {
+    const cell = document.createElement('span');
+    cell.className = 'split-card__cell';
+    cell.dataset.offset = String(offset);
+    if (offsets.has(offset)) {
+      cell.classList.add('on');
+    }
+    bar.append(cell);
+  }
+  return bar;
+}
+
+function makeBeforeSide(outcome: FixOutcome): HTMLElement {
+  const metrics = outcome.beforeMetrics;
   const window = (metrics.average ?? metrics.novice ?? metrics.expert).timingWindow;
 
   const card = document.createElement('div');
-  card.className = `split-card split-card--${side}`;
-  card.dataset.side = side;
-  card.dataset.role = `split-${side}`;
+  card.className = 'split-card split-card--before';
+  card.dataset.side = 'before';
+  card.dataset.role = 'split-before';
 
   const head = document.createElement('div');
   head.className = 'split-card__head';
 
   const tag = document.createElement('span');
   tag.className = 'split-card__tag';
-  tag.textContent = label;
+  tag.textContent = 'BEFORE';
 
   const name = document.createElement('span');
   name.className = 'split-card__subtitle';
-  name.textContent = subtitle;
+  name.textContent = 'current params';
 
   head.append(tag, name);
 
@@ -76,7 +91,71 @@ function makeSide(
   windowLine.dataset.role = 'timing-window';
   windowLine.textContent = `Timing window: ${formatTimingWindow(window)}`;
 
-  card.append(head, rates, windowLine);
+  card.append(head, rates, windowLine, makeWindowBar(window));
+  return card;
+}
+
+function makeAfterSide(outcome: FixOutcome, verdict: AfterVerdict): HTMLElement {
+  const before = outcome.beforeMetrics;
+  const after = outcome.afterMetrics;
+  const window = (after.average ?? after.novice ?? after.expert).timingWindow;
+
+  const card = document.createElement('div');
+  card.className = verdict.success
+    ? 'split-card split-card--after'
+    : 'split-card split-card--after split-card--after-falls';
+  card.dataset.side = 'after';
+  card.dataset.role = 'split-after';
+  card.dataset.verdict = verdict.tone;
+
+  const head = document.createElement('div');
+  head.className = 'split-card__head';
+
+  const tag = document.createElement('span');
+  tag.className = 'split-card__tag';
+  tag.textContent = 'AFTER';
+
+  const name = document.createElement('span');
+  name.className = 'split-card__subtitle';
+  name.textContent = outcome.patchName;
+
+  head.append(tag, name);
+
+  // Honest AFTER label: green "Cleared" only when the exact inputs pass.
+  const verdictLine = document.createElement('p');
+  verdictLine.className = 'split-card__verdict';
+  verdictLine.dataset.role = 'after-verdict';
+  verdictLine.dataset.success = String(verdict.success);
+  verdictLine.textContent = verdict.success ? verdict.statusText : (verdict.detailText ?? verdict.statusText);
+
+  const rates = document.createElement('ul');
+  rates.className = 'split-card__rates';
+  rates.dataset.role = 'persona-rates';
+
+  for (const persona of PERSONA_IDS) {
+    const item = document.createElement('li');
+    item.dataset.persona = persona;
+    item.dataset.before = String(before[persona].successRate);
+    item.dataset.after = String(after[persona].successRate);
+
+    const personaLabel = document.createElement('span');
+    personaLabel.textContent = PERSONAS[persona].label;
+
+    const value = document.createElement('strong');
+    value.textContent = `${formatPercent(before[persona].successRate)} → ${formatPercent(
+      after[persona].successRate,
+    )}`;
+
+    item.append(personaLabel, value);
+    rates.append(item);
+  }
+
+  const windowLine = document.createElement('p');
+  windowLine.className = 'split-card__window';
+  windowLine.dataset.role = 'timing-window';
+  windowLine.textContent = `Timing window: ${formatTimingWindow(window)}`;
+
+  card.append(head, verdictLine, rates, windowLine, makeWindowBar(window));
   return card;
 }
 
@@ -90,8 +169,8 @@ export function createSplitSummary(): SplitSummaryHandle {
     element,
     show(outcome: FixOutcome): void {
       element.replaceChildren(
-        makeSide('before', 'BEFORE', 'current params', outcome),
-        makeSide('after', 'AFTER', outcome.patchName, outcome),
+        makeBeforeSide(outcome),
+        makeAfterSide(outcome, outcome.afterVerdict),
       );
       element.dataset.spotId = outcome.spotId;
       element.hidden = false;

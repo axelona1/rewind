@@ -48,6 +48,8 @@ Rules:
 - successRate values are fractions from 0 to 1 (for example 0.8, not 80). maxDrop values are fractions from 0 to 1. "within" requires a tolerance >= 0. timingWindow is in frames, maxJumpHeight is in pixels, timeToLand is in frames.
 - Translate every plain-language constraint in the user's request into a contract. For example, "don't change jump height" requires a maxJumpHeight contract (prefer op "within" with a small tolerance around the baseline/default max jump height). Do not drop constraints.
 - Use the diagnosis, baselineMetrics, params and paramSchema to make targeted fixes that address the request without breaking other spots or personas.
+- Prefer the smallest change that satisfies the request: change as few parameters as possible and move each parameter as little as possible from its current value. REWIND ranks passing patches by change size, so oversized patches lose to minimal ones that also pass.
+- Avoid extreme values near a parameter's min or max unless the request explicitly requires it. Making the game trivially easy is not a good fix.
 - patchNotes explains the tradeoffs in designer language, not code.
 - Return JSON only.`;
 
@@ -56,7 +58,7 @@ ${PATCH_RULES}`;
 
 const REFINE_SYSTEM_PROMPT = `You are the refinement step of REWIND, a platformer game-feel tuning tool.
 You receive the previous patches plus their simulation results (metrics per persona, failed contracts and regressions) and the current round.
-Propose 3 improved patches that fix failed contracts and regressions. Do not repeat a failing patch unchanged. Keep every constraint from the original request as a contract.
+Propose 3 improved patches that fix failed contracts and regressions. Do not repeat a failing patch unchanged. When a patch almost passes, adjust it minimally instead of starting over with a large change. Keep every constraint from the original request as a contract.
 ${PATCH_RULES}`;
 
 export function buildDiagnoseMessages(input: DiagnoseInput): ChatMessage[] {

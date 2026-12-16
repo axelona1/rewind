@@ -15,6 +15,7 @@ import {
   ghostsFromRun,
   runGhostBatch,
   runGhosts,
+  runRunGhostBatch,
   shiftRunInputs,
   simulateTrialGhost,
   timingWindow,
@@ -282,5 +283,33 @@ describe('ghosts from a recorded Run', () => {
       expect(patched.successRate).toBeGreaterThan(original.successRate);
       expect(patched.timingWindow.width).toBeGreaterThan(original.timingWindow.width);
     }
+  });
+
+  it('runRunGhostBatch matches ghostsFromRun and reports the exact-input replay', async () => {
+    const run = recordLateGapDeath(2);
+    const request = {
+      runId: run.id,
+      run,
+      params: DEFAULT_MECHANICS_PARAMS,
+      persona: 'average' as const,
+      n: 120,
+      seed: 555,
+    };
+
+    const [metrics] = await runRunGhostBatch([request], { forceFallback: true, workerCount: 2 });
+    const reference = ghostsFromRun(run, DEFAULT_MECHANICS_PARAMS, 'average', 120, 555);
+    expect(metrics.successRate).toBeCloseTo(reference.successRate, 10);
+    expect(metrics.n).toBe(120);
+    expect(metrics.spotId).toBe('late-gap');
+    // The exact recorded inputs (jump 2 frames late) still fall with defaults.
+    expect(metrics.exactSuccess).toBe(false);
+
+    const [patched] = await runRunGhostBatch(
+      [{ ...request, params: withParams({ coyoteFrames: 4 }) }],
+      { forceFallback: true, workerCount: 2 },
+    );
+    // With coyote time the same exact inputs clear late-gap.
+    expect(patched.exactSuccess).toBe(true);
+    expect(patched.successRate).toBeGreaterThan(metrics.successRate);
   });
 });

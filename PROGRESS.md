@@ -1,6 +1,6 @@
 # REWIND — Progress Handoff
 
-Read `SPEC.md` (Spanish, product spec) and `README.md` first. Stack: Vite 8 + TypeScript 7 + Canvas 2D + Vitest 5 + zod 4. No UI framework. Git repo is on `main`; last feature commit before this file: `d4d8eac`.
+Read `SPEC.md` (Spanish, product spec) and `README.md` first. Stack: Vite 8 + TypeScript 7 + Canvas 2D + Vitest 5 + zod 4. No UI framework. Git repo is on `main`; last feature commit before this update: `a5bdd7f`.
 
 ## What is done
 
@@ -11,7 +11,18 @@ Read `SPEC.md` (Spanish, product spec) and `README.md` first. Stack: Vite 8 + Ty
 - **P4 — Ghosts:** spot trials + `timingWindow`, seeded personas/PRNG, `runGhosts`, `ghostsFromRun`, 2–4 Web Worker pool + main-thread fallback, temporary Ghost debug panel (300 ghosts, seed `20261216`, up to 30 translucent trails).
 - **Level fix:** `long-gap` and `low-ceiling` are now real gaps with limited windows; `late-gap` and `dash-gap` windows unchanged; whole level still completable.
 - **P5 — Nexus API:** `/api/diagnose`, `/api/propose`, `/api/refine` via shared Web-standard handlers (Vite dev middleware + Vercel functions), zod validation, retry once with validation error, `response_format` fallback, 20 s timeout, router metadata. UI: **Nexus check** button in Ghost debug (late-gap sample) and **Router trace** at the top of the Inspector.
-- **Tests:** `npm test` = 7 files, 50 tests passing. Server tests use mocked fetch only, no network.
+- **P6 — Fix loop + split replay:** Inspector submit runs diagnose → propose → simulate 3 patches with ghosts + local contracts → refine up to 3 rounds / 20 s (live counter with real simulations + elapsed) → pick passing patch → split BEFORE/AFTER replay of the exact recorded inputs with per-persona rates and timing windows → Accept / Revert / Try again. Router trace records diagnose, propose and refine calls.
+- **P6 fixes from testing:**
+  - **Honest AFTER label:** green "Cleared" only when the exact recorded inputs clear the spot with the patched params; otherwise amber "Still falls" with a line like "Your exact inputs still fall (jump pressed 15 frames late), but 74.0% of average ghosts now clear it." (canvas pane + split card).
+  - **Smallest fix wins:** passing patches are ranked by change size (`patchChangeSize` = sum of |new − old| / (max − min) over changed params); average-persona success is only the tie-breaker. Change size is shown in the UI (status line + per candidate). `/api/propose` and `/api/refine` prompts now ask for the smallest change that satisfies the request and to avoid extreme values / trivially easy fixes.
+- **P7 — Regression & results:**
+  - Every saved test is replayed per candidate patch: average-persona ghosts on its spot trial + persona ghosts replaying the recorded Run + one exact-input replay. A drop > 5 points in either ghost rate fails the test with e.g. "breaks low-ceiling: 27.0% → 0.0%"; the patch is red in the UI and never selected. Run replays go through the same worker pool (`runRunGhostBatch`, `simulate-run` worker message).
+  - **Regression section** lists every saved test with pass/fail for every candidate patch (all rounds), marking the selected one; failing patches show their red reason (broken tests + failed contracts) and change size.
+  - **Per-persona results card** (before → after) + **timing-window bars** (one cell per offset −12..+12) in the split summary under the canvas, using the selected patch; split canvas shows the same data.
+  - **Patch notes** in designer language + **diff table** (Param | Old | New) of changed params.
+  - **Export JSON** button downloads `rewind-<spot>-<patch>.json` with accepted params, patch notes, contracts, regression results, per-persona metrics and loop stats (`src/ui/exportPatch.ts`).
+  - **Router trace model chips:** one colored chip per distinct served model, shown when different steps were served by different models; row dots match the chip color.
+- **Tests:** `npm test` = 13 files, 69 tests passing. Server tests use mocked fetch only, no network.
 
 ## Architecture
 
@@ -23,8 +34,8 @@ Read `SPEC.md` (Spanish, product spec) and `README.md` first. Stack: Vite 8 + Ty
   - `events.ts`, `input.ts`, `constants.ts`.
   - `run.ts`: `createRunRecorder`, `simulateRun(run, params, level)`, `stateAtFrame(run, params, level, frame)`, `hashState(state)`.
 - `src/render/` — `canvas.ts` (`setupStageCanvas`, `renderGame(ctx, state, level, options)`; options: `replay`, `inspect`, `trail`, `ghosts`), `stage.ts` (`STAGE_WIDTH=960`, `STAGE_HEIGHT=540`).
-- `src/ui/` — `app.ts` mounts everything; `game.ts` fixed-step accumulator loop, recording, replay, death review scrubbing, ghost overlay; `timeline.ts` scrub timeline; `panels.ts` Inspector + Router trace; `ghostDebug.ts` Ghost debug + Nexus check; `runStore.ts` runs/saved tests + localStorage; `deathReview.ts`, `buttons.ts`.
-- `src/sim/` — `trials.ts` (`createTrial`, `simulateTrialGhost`, `timingWindow`), `ghosts.ts` (`sampleGhostSpecs`, `runGhosts`, `ghostsFromRun`, `shiftRunInputs`), `ghostPool.ts` (`runGhostBatch`, `runGhostsAsync`), `ghost.worker.ts`, `personas.ts` (`PERSONAS`), `prng.ts` (`mulberry32`, `sampleNormal`), `types.ts`.
+- `src/ui/` — `app.ts` mounts everything; `game.ts` fixed-step accumulator loop, recording, replay, death review scrubbing, ghost overlay, split replay; `timeline.ts` scrub timeline; `panels.ts` Inspector + Router trace (model chips) + fix result (diagnosis, patch notes, diff table, contracts, regression per candidate, Accept/Revert/Try again/Export JSON); `fixLoop.ts` full loop controller; `fixTypes.ts` `FixOutcome` + `CandidateSummary`; `afterVerdict.ts` honest AFTER verdict (`buildAfterVerdict`, green/amber accent); `exportPatch.ts` JSON payload + browser download; `splitSummary.ts` BEFORE/AFTER cards with before → after persona rates, timing-window bars and AFTER verdict; `ghostDebug.ts` Ghost debug + Nexus check; `runStore.ts` runs/saved tests + localStorage; `deathReview.ts`, `buttons.ts`, `paramsStore.ts`.
+- `src/sim/` — `trials.ts` (`createTrial`, `simulateTrialGhost`, `timingWindow`), `ghosts.ts` (`sampleGhostSpecs`, `sampleRunGhostSpecs`, `runGhosts`, `ghostsFromRun`, `simulateRunGhostSpec`, `replayExactRun`, `runMetricsFromGhosts`, `shiftRunInputs`; run replays stop once the target spot exit is crossed and grounded), `ghostPool.ts` (`runGhostBatch`, `runRunGhostBatch`, `runGhostsAsync`; shared 2–4 worker pool for spot and run ghosts), `ghost.worker.ts` (`simulate` + `simulate-run`), `evaluate.ts` (contracts, `patchChangeSize`, `selectBestEvaluation`), `regression.ts` (`summarizeRegression`, `REGRESSION_DROP_LIMIT = 0.05`), `personas.ts` (`PERSONAS`), `prng.ts` (`mulberry32`, `sampleNormal`), `types.ts`.
 - `server/` — `schemas.ts` (zod inputs/outputs + `validateProposeOutput` + `detectRequestConstraints`), `fireworks.ts` (`requestNexusJson`, `extractJsonObject`, `getFireworksApiKey`), `prompts.ts`, `http.ts`, `diagnose.ts` / `propose.ts` / `refine.ts` (`createXHandler` + `POST`), `viteApi.ts`, `health.ts`.
 - `api/` — Vercel entrypoints re-exporting `POST` from `server/*` (`maxDuration = 20` on the three Nexus routes) and `GET` for health.
 - `vite.config.ts` — loads `.env` server-side and mounts `/api/*` middleware using the same handlers as Vercel.
@@ -51,12 +62,11 @@ Grid 32x18, tile 30 px. Start `(36, 360)`; floor top y=390; goal `{x:930,y:414,w
 
 ## Known issues / open TODOs
 
-- **P6 not started:** full UI loop (diagnose → propose → simulate 3 patches with ghosts + local contract evaluation → refine up to 3 rounds/20 s → pick passing patch → split BEFORE/AFTER replay with same inputs → Accept/Revert/Try again). Death Inspector submit still only stores request + “AI fix coming soon”; chips do not call the API yet.
-- **P7 not started:** regression against saved tests (`RunStore.listTests`), persona results card, timing-window bars before/after, patch diff/notes UI, JSON/Unity/Godot export.
 - **P8/P9 not started:** final visual polish, presets, robust error/retry UI, About/disclosure, full English README, Vercel deploy.
-- Router trace currently records only the `propose` call from **Nexus check**; wire `addRouterTrace` when diagnose/refine calls are added to the UI.
-- `ghostsFromRun` and `runGhostBatch` exist and are tested, but not yet wired into a regression/fix-loop UI.
 - Real Nexus output can vary in patch names/contracts; validation/retry handles bad shapes. `refine` can take ~10 s (still within 20 s). Local Nexus check needs the key in `.env`.
-- Inspector body scrolls internally at 1280x720 when Ghost debug/Nexus result is open (page itself fits 720); saved runs/tests are below the fold. Ghost debug collapses automatically on death review.
+- Fix loop verified end-to-end in the browser with mocked `/api/diagnose` + `/api/propose` (not against live Nexus): saved low-ceiling test → jumpVelocity 12.1 candidate red ("breaks low-ceiling: 27.0% → 0.0%") and not selected; smallest passing patch selected over a higher-success larger one; amber AFTER when exact inputs still fall; export download contains params/notes/contracts/metrics.
+- Router trace shows model chips only when ≥ 2 distinct served models were seen (`error` responses are not counted as models).
+- The submitted death run is auto-saved as a test, so it also appears in the Regression section alongside earlier saved tests (its spot trial rates mirror the main metrics; its ghost replay uses the recorded inputs).
+- Inspector body scrolls internally at 1280x720 when Ghost debug/Nexus result is open (page itself fits 720); saved runs/tests and the Regression section are below the fold.
 - `low-ceiling` window is intentionally very tight (2 frames); `dash-gap` trial phase is sensitive to the exact approach-floor start (x=662) and col 22 ceiling — retune tests if those tiles change.
 - External Playwright verification scripts live outside the repo (temp), not in `npm test`.

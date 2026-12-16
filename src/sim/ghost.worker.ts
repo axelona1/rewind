@@ -1,4 +1,4 @@
-import { simulateGhostSpec } from './ghosts';
+import { simulateGhostSpec, simulateRunGhostSpec } from './ghosts';
 import type { GhostWorkerRequest, GhostWorkerResponse } from './types';
 
 interface WorkerScope {
@@ -10,12 +10,16 @@ const workerScope = self as unknown as WorkerScope;
 
 workerScope.onmessage = (event) => {
   const data = event.data;
-  if (!data || data.type !== 'simulate') {
+  if (!data || (data.type !== 'simulate' && data.type !== 'simulate-run')) {
     return;
   }
 
   try {
-    const ghosts = data.specs.map((spec) => simulateGhostSpec(data.spotId, data.params, spec));
+    const ghosts = data.specs.map((spec) =>
+      data.type === 'simulate'
+        ? simulateGhostSpec(data.spotId, data.params, spec)
+        : simulateRunGhostSpec(data.run, data.params, spec),
+    );
     workerScope.postMessage({ type: 'result', jobId: data.jobId, ghosts });
   } catch (error) {
     workerScope.postMessage({
